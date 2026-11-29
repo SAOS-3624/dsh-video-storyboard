@@ -73,25 +73,47 @@ export function subtitleMissSource({ remote = null, willTranscribe = false } = {
  *
  * 静默的错误数据比"没有字幕"危险得多：后者会让人去配 ASR，前者只会让人抄错。
  *
- * ## 判据只用时长，不做内容匹配
+ * ## 判据只用时长和条数，不做内容匹配
  *
- * 时长是最硬的量：137 秒的片子不可能有 421 秒的字幕。片名/关键词匹配是**猜**
+ * 时长和线密度是最硬的量：137 秒的片子不可能有 421 秒的字幕；一段 683 秒的片子
+ * 只给 5 句（平均两分钟一句）也不可能是正常字幕轨。片名/关键词匹配是**猜**
  * —— 片名和台词本来可以毫无字面关系，误伤比漏判更糟。
  *
- * 已知边界（报告人也一并说清了）：**抓不到"短但无关"那一档**。20 条 / 51 秒的
- * 「杨幂回旋镖」短于本片，时长判据放行。这条闸只保证"明显的错字幕不再被静默采用"，
- * 不是完整解。
+ * ## 三档，不是一刀切（#99 追评）
+ *
+ * | 档 | 判据 | 处置 |
+ * |---|---|---|
+ * | `wrong`（硬拒） | 止于 >1.3×片长，或 片长≥180s 且 平均 >60s 才一句 | 不采用，换 URL 重试，仍不行就退回内嵌轨/ASR |
+ * | `suspect`（软提示） | 止于 <0.5×片长，或 平均 >30s 才一句 | **采用但明说**"很可能不完整"，不替用户做拒绝 |
+ * | 干净 | 其余 | 正常采用 |
+ *
+ * 为什么 `suspect` 不拒：覆盖率低有正当情形（只有片头有人说话、正片无对白），
+ * 拒掉它等于把真的字幕换成 ASR，还可能写出一句"这不是本片台词"的假话。密度低于
+ * 1/60 才硬拒 —— 正常样本是 2–4 秒一句，余量 15 倍以上；报告人那条 5 句/683 秒
+ * 是 1/136。
  *
  * @param {Array<{to?:number}>} segments
  * @param {number} duration 本片时长（秒）。`0` / 未知 → **不判断**（宁可放行，不做无根据的拒绝）
- * @param {{tolerance?:number}} [o] 容忍倍数：片尾/标点略微超出是正常的，137s 长出 421s 不正常
- * @returns {{ok:boolean, judged:boolean, lastTo:number|null, ratio:number|null, tolerance:number}}
+ * @param {{tolerance?:number, minCoverage?:number, sparseDensity?:number,
+ *   brokenDensity?:number, densityFloorSec?:number}} [o]
+ * @returns {{ok:boolean, judged:boolean, wrong:boolean, suspect:boolean,
+ *   reasons:string[], soft:string[], lastTo:number|null, ratio:number|null,
+ *   density:number|null, tolerance:number, minCoverage:number}}
  */
-export function siteSubtitlesBelong(segments, duration, { tolerance = 1.3 } = {}) {
+export function siteSubtitlesBelong(segments, duration, {
+  tolerance = 1.3,
+  minCoverage = 0.5,
+  sparseDensity = 1 / 30,
+  brokenDensity = 1 / 60,
+  densityFloorSec = 180,
+} = {}) {
   const list = Array.isArray(segments) ? segments : [];
   const dur = Number(duration);
   if (list.length === 0 || !(dur > 0)) {
-    return { ok: true, judged: false, lastTo: null, ratio: null, tolerance };
+    return {
+      ok: true, judged: false, wrong: false, suspect: false, reasons: [], soft: [],
+      lastTo: null, ratio: null, density: null, duration: dur, tolerance, minCoverage,
+    };
   }
   let lastTo = 0;
   for (const s of list) {
@@ -99,10 +121,42 @@ export function siteSubtitlesBelong(segments, duration, { tolerance = 1.3 } = {}
     if (Number.isFinite(to) && to > lastTo) lastTo = to;
   }
   if (!(lastTo > 0)) {
-    return { ok: true, judged: false, lastTo: null, ratio: null, tolerance };
+    return {
+      ok: true, judged: false, wrong: false, suspect: false, reasons: [], soft: [],
+      lastTo: null, ratio: null, density: null, duration: dur, tolerance, minCoverage,
+    };
   }
   const ratio = lastTo / dur;
-  return { ok: ratio <= tolerance, judged: true, lastTo, ratio, tolerance };
+  const density = list.length / dur;
+  const reasons = [];
+  if (ratio > tolerance) reasons.push('overrun');
+  // 只有长片才用密度下界：几十秒的片段里"一条都没有"很正常，不该当坏数据
+  if (dur >= densityFloorSec && density < brokenDensity) reasons.push('too-sparse');
+  const soft = [];
+  if (ratio < minCoverage) soft.push('short-coverage');
+  if (!reasons.includes('too-sparse') && density < sparseDensity) soft.push('too-sparse');
+  return {
+    ok: reasons.length === 0,
+    judged: true,
+    wrong: reasons.length > 0,
+    suspect: soft.length > 0,
+    reasons,
+    soft,
+    lastTo,
+    ratio,
+    density,
+    duration: dur,
+    tolerance,
+    minCoverage,
+  };
+}
+
+/** 判据的一句话人话（进清单/日志用）。 */
+export function describeSiteVerdict(v) {
+  if (!v?.judged) return '';
+  const gap = v.density > 0 ? (1 / v.density).toFixed(1) : '∞';
+  return `止于 ${v.lastTo.toFixed(1)}s / 本片 ${v.duration.toFixed(1)}s（${v.ratio.toFixed(2)}x），`
+    + `平均 ${gap}s 一条`;
 }
 
 /**
@@ -125,6 +179,8 @@ export async function resolveTranscript({
   let subtitleNeedsLogin = false;
   /** 站点字幕被判为"不是这条片子的"（issue #99）时的一句人话，进 transcriptInfo 给清单用 */
   let siteRejectNote = null;
+  /** 站点字幕被判为"可疑但可能是真的"（#99 追评）时的一句人话 —— 采用，但要让模型知道 */
+  let siteSuspectNote = null;
   let asrSeconds = null;
   let asrCached = null;
   let asrLife = null;
@@ -157,16 +213,38 @@ export async function resolveTranscript({
     // 于是永远判成"没有字幕"，白白退回 ASR。
     // 站点字幕默认开（准、且省掉一次 ASR）；想省钱/想只走 ASR 时可以显式关：
     //   fetchOptions: { siteSubtitles: false }
-    const remote = (sourceInfo?.url && fetchOptions?.siteSubtitles !== false)
-      ? await fetchRemoteSubtitles({ url: sourceInfo.url, cookies: fetchOptions?.cookies ?? null })
-      : null;
     /**
-     * **站点字幕可能根本不是这条片子的**（issue #99）。取回来先用时长验一下：
-     * 判为不属于本片时**不采用**，退回内嵌轨 / ASR，并把这个事实带进清单 ——
-     * 否则模型会照着一份别人的台词讲这条片子，而且没有任何地方能看出不对。
+     * **站点字幕可能根本不是这条片子的**（issue #99）。取回来先用时长/线密度验一下。
+     *
+     * 判据有两档（见 `siteSubtitlesBelong`）：`wrong` 不采用、退回内嵌轨/ASR；
+     * `suspect` 采用但在清单里明说"很可能不完整"。
+     *
+     * **被拒/可疑就换一条新 URL 再取**（#99 追评）：坏内容绑在具体那条 `auth_key`
+     * URL 上，而 `player/v2` 每次都发新 URL —— 报告人就是靠反复取，第 6 次拿到正确那份。
+     * 所以重试有实际收益，但必须有上限：每次 yt-dlp 约 5 秒，这里最多再来 2 次
+     * （只在这一轨被判可疑时才付这个钱，干净的一份取到就停）。
      */
-    const siteVerdict = remote?.ok ? siteSubtitlesBelong(remote.segments, info?.duration) : null;
-    const siteRejected = siteVerdict && !siteVerdict.ok ? siteVerdict : null;
+    const wantSite = Boolean(sourceInfo?.url && fetchOptions?.siteSubtitles !== false);
+    const maxAttempts = 1 + Math.max(0, Math.trunc(fetchOptions?.siteSubtitleRetries ?? 2));
+    let remote = null;
+    let siteVerdict = null;
+    let siteAttempts = 0;
+    for (let attempt = 0; attempt < maxAttempts && wantSite; attempt += 1) {
+      remote = await fetchRemoteSubtitles({
+        url: sourceInfo.url,
+        cookies: fetchOptions?.cookies ?? null,
+        // 第 2 次起绕开 memo：否则拿回来的还是缓存里那个错的（`fetchRemoteSubtitles` 的注释）
+        refresh: attempt > 0,
+      });
+      siteAttempts = attempt + 1;
+      siteVerdict = remote?.ok ? siteSubtitlesBelong(remote.segments, info?.duration) : null;
+      // 干净、或压根没字幕/环境失败 → 重试没意义，停
+      if (!siteVerdict || (!siteVerdict.wrong && !siteVerdict.suspect)) break;
+      // 可疑但不确定的，只多取一次就够了；硬判为别人的，多给一次机会
+      if (!siteVerdict.wrong && attempt >= 1) break;
+    }
+    const siteRejected = siteVerdict && siteVerdict.wrong ? siteVerdict : null;
+    const siteSuspect = siteVerdict && !siteVerdict.wrong && siteVerdict.suspect ? siteVerdict : null;
     const subtitle = (remote?.ok && !siteRejected)
       ? remote.segments
       : (info.hasSubtitle ? await extractSubtitleTrack({ input, ffmpegPath }) : null);
@@ -176,8 +254,17 @@ export async function resolveTranscript({
     }
     if (siteRejected) {
       // 只在进程日志里留一条：清单里由 format.js 说话（模型才需要看）
-      siteRejectNote = `站点字幕被判为不属于本片：止于 ${siteVerdict.lastTo.toFixed(1)}s `
-        + `而本片 ${Number(info?.duration ?? 0).toFixed(1)}s（${siteVerdict.ratio.toFixed(2)}x，容限 ${siteVerdict.tolerance}x）`;
+      siteRejectNote = `站点字幕被判为不属于本片：${describeSiteVerdict(siteVerdict)}`
+        + `（判据：${siteRejected.reasons.join('+')}；已换 URL 取 ${siteAttempts} 次，容限 ${siteVerdict.tolerance}x）`;
+    }
+    if (siteSuspect && !siteRejected) {
+      /**
+       * **可疑 ≠ 拒**。覆盖率低有正当情形（只有片头有人说话、正片无对白），
+       * 拒掉它等于把真字幕换成 ASR，还可能写出一句"这不是本片台词"的假话。
+       * 但也不能一声不响地当完整台词交出去 —— 所以采用 + 明说。
+       */
+      siteSuspectNote = `站点字幕可能不完整：${describeSiteVerdict(siteSuspect)}`
+        + `（判据：${siteSuspect.soft.join('+')}；取 ${siteAttempts} 次仍如此）`;
     }
     /**
      * **抓字幕这一步自己坏了**（跟"这视频没字幕"是两件事）。
@@ -319,6 +406,12 @@ export async function resolveTranscript({
          * 只在其中一处加，另外两条路上这个事实就会蒸发 —— 那就又回到"静默"了。
          */
         ...(siteRejectNote ? { siteSubtitleRejected: siteRejectNote } : {}),
+        /**
+         * 可疑但采用了的那一档（#99 追评）：只在**确实用的是站点这份**时挂 ——
+         * 退了内嵌轨/ASR 的时候它已经不成立了，挂上去等于说错话。
+         */
+        ...(siteSuspectNote && String(transcriptInfo.model ?? '').startsWith('site-cc')
+          ? { siteSubtitleSuspect: siteSuspectNote } : {}),
       }
       : transcriptInfo,
     textInSilence,

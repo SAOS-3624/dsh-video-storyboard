@@ -1161,6 +1161,19 @@ export function formatManifest(result, {
         + '不是站点那份；讲这条片子时以这里为准。');
     }
   }
+  /**
+   * **站点字幕可疑但采用了**（#99 追评）：只有很少几句，或只覆盖了开头。
+   *
+   * 为什么不硬拒：覆盖率低有正当情形（只有片头有人说话、正片无对白），拒掉等于把真字幕
+   * 换成 ASR，还可能写出一句"这不是本片台词"的假话。但也不能静默 —— 模型得知道
+   * 这份台词**可能不全**，别把"这 5 句"当成整条片子说过的话。
+   */
+  if (result.transcript?.siteSubtitleSuspect) {
+    lines.push(`transcript: ${result.transcript.siteSubtitleSuspect} — USED, but possibly incomplete.`);
+    lines.push('  → 告诉用户：B 站这条字幕轨只有很少几句（或者只到片子前半段），'
+      + '**可能不完整**；台词以清单里这几句为准，但别当作"这条片子从头到尾说过的话"，'
+      + '也别据此推断"后面没人说话"。要看画面上的硬字幕可以用 `video_subtitles`。');
+  }
   if (result.transcript?.source === 'no-key') {    lines.push(`transcript: NOT attempted — this ASR backend needs a key and none is configured, so ` +
       'nothing was listened to. This is neither "no dialogue" nor a subtitle-track failure. Set the key ' +
       '(docs/SETUP.zh.md), point baseUrl at a local service (no key needed), or pass transcriptFile / use ' +
