@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { assertFetchableUrl, isHttpUrl, normalizeUrl } from '../src/storyboard/url.js';
+import { assertFetchableUrl, assertFetchableUrlResolved, isHttpUrl, normalizeUrl } from '../src/storyboard/url.js';
 import { discoverYtdlp, explainYtdlpError, formatSelector, loadVideoConfig, resolveAuth, summariseInfo, unwrapSingle } from '../src/storyboard/ytdlp.js';
 import { audioEvidence, fetchMedia } from '../src/storyboard/fetch.js';
 import { freeBytes, mediaDir, mediaKey, mediaMaxBytes, pruneMedia } from '../src/storyboard/media-store.js';
@@ -31,6 +31,44 @@ test('assertFetchableUrl: 拒绝内网与回环（防 SSRF）', () => {
     assert.throws(() => assertFetchableUrl(bad), /private\/loopback|only http/, bad);
   }
   assert.equal(assertFetchableUrl('https://www.bilibili.com/video/BV1xx'), 'https://www.bilibili.com/video/BV1xx');
+});
+
+/**
+ * AploSec 2026-12-03 报告的三种绕过（v6 映射、链路本地、尾随点）。
+ * 这条测试的意义不是"再验一遍正则"，而是**把已知绕过钉死在用例里** ——
+ * 以后谁改守卫，先得让这几行继续绿。
+ */
+test('assertFetchableUrl: 已知绕过（IPv4 映射 / fe80 / 尾随点 / 单标签名）必须继续拒', () => {
+  for (const bad of [
+    'http://[::ffff:127.0.0.1]:8080/mapped',
+    'http://[::ffff:169.254.169.254]/',
+    'http://[fe80::1]:8080/',
+    'http://localhost.:8080/dot',
+    'http://LOCALHOST:8080/',
+    'http://[::1]/', 'http://[::]/', 'http://0.0.0.0/',
+    'http://100.64.1.1/', 'http://[fd00::1]/', 'http://nas/', 'http://printer.local/',
+  ]) {
+    assert.throws(() => assertFetchableUrl(bad), /private\/loopback/, bad);
+  }
+  // 公网 v4/v6 不能被误伤
+  for (const good of ['http://8.8.8.8/a', 'https://[2606:4700:4700::1111]/a']) {
+    assert.equal(assertFetchableUrl(good), good);
+  }
+});
+
+test('assertFetchableUrlResolved: 域名解析到内网也要拒（字面量看不出）', async () => {
+  const lookup = async () => [{ address: '10.1.2.3', family: 4 }];
+  await assert.rejects(
+    () => assertFetchableUrlResolved('http://innocent.example.com/a', { lookup }),
+    /resolves to a private host/,
+  );
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  assert.equal(await assertFetchableUrlResolved('http://ok.example.com/a', { lookup: publicLookup }),
+    'http://ok.example.com/a');
+  // 解析不了 ⇒ 不编假错，交给下游报原始错误
+  const brokenLookup = async () => { throw Object.assign(new Error('nope'), { code: 'ENOTFOUND' }); };
+  assert.equal(await assertFetchableUrlResolved('http://gone.example.com/a', { lookup: brokenLookup }),
+    'http://gone.example.com/a');
 });
 
 test('normalizeUrl: 去掉站外跟踪参数，但保留分P', () => {

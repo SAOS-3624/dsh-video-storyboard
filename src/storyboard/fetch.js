@@ -30,7 +30,7 @@ import {
 import {
   fileExists, freeBytes, mediaDir, mediaKey, mediaMaxBytes, pruneMedia,
 } from './media-store.js';
-import { assertFetchableUrl, isHttpUrl, normalizeUrl } from './url.js';
+import { assertFetchableUrlResolved, isHttpUrl, normalizeUrl } from './url.js';
 import { directFromSummary, recallDirect, rememberDirect } from './direct-url.js';
 
 /**
@@ -213,7 +213,7 @@ export async function fetchMedia(input, opts = {}) {
     run = runProcess,
   } = opts;
 
-  const url = assertFetchableUrl(input);
+  const url = await assertFetchableUrlResolved(input);
   const normalized = normalizeUrl(url);
   const auth = await resolveAuth({ cookies, allowAnonymous, env });
   const tool = ytdlp || await discoverYtdlp({ env, run });
@@ -613,7 +613,7 @@ export async function probeUrl(input, opts = {}) {
     cookies, allowAnonymous = false, env = process.env, ytdlp, run = runProcess,
   } = opts;
 
-  const url = assertFetchableUrl(input);
+  const url = await assertFetchableUrlResolved(input);
   const auth = await resolveAuth({ cookies, allowAnonymous, env });
   const tool = ytdlp || await discoverYtdlp({ env, run });
 

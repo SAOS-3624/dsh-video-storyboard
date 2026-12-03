@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.8.2] - 2026-12-03
+
+### Fixed — SSRF 守卫可被绕过，且字幕抓取**根本没过守卫**（AploSec 报告）
+
+两封独立报告，同一块面：
+
+**① `assertFetchableUrl` 只拿字面量主机名去撞正则，三种写法直接过去**
+（`url.js:41-47`，报告人 Zachariah Mithani / AploSec）：
+
+| 写法 | 为什么过去 |
+|---|---|
+| `http://[::ffff:127.0.0.1]:PORT/` | 归一化后是 `[::ffff:7f00:1]`，看着就是个普通 v6 |
+| `http://[fe80::1]/` | 只挡了 `fc/fd`（ULA），没挡 `fe80::/10` 链路本地 |
+| `http://localhost.:PORT/` | **尾随点是合法写法**，`^localhost$` 匹配不上 |
+
+现在改成分段判：主机名先归一化（去方括号、去尾随点、转小写），再按
+**v4 网段表**（0/8、10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、
+198.18/15、224/4、240/4 …）和 **v6 展开判据**（`::` / `::1` / `fe80::/10` / `fc00::/7` /
+**IPv4 映射与兼容地址拆出后四位按 v4 再判**）来判；单标签主机名（`nas`、
+`printer.local`）也算内网 —— 公网没有这种名字。
+
+**② `fetchRemoteSubtitles` 把 URL 直接丢给 yt-dlp，一次守卫都没过**
+
+它是导出函数，调用方不一定是 `resolveInput`。于是 `http://127.0.0.1:PORT/` 在这里变成
+一次**盲 SSRF** —— 哪怕 `assertFetchableUrl` 明明会拒。守卫必须放在**每个真正 spawn
+的地方**，不能只在编排层。修法：入口先 `await assertFetchableUrlResolved(url)`，
+被拒时返回新的 `reason: 'refused'`（→ 清单里说 `subtitle-failed`，不再掉进
+"没配 ASR"这个误导性结论）。
+
+**③ 顺手补上"域名解析出来的地址也要判"**
+
+字面量挡不住 `http://evil.example/`（A 记录指 127.0.0.1）。新增
+`assertFetchableUrlResolved()`：解析后逐个地址判一遍，`fetchMedia` / `probeUrl` /
+`resolveDirectUrl` / `fetchRemoteSubtitles` 四个入口全部换成它。
+
+**残留风险（写在这里，不藏着）**：DNS rebinding（解析时公网、连接时内网）与 yt-dlp
+自己跟随的 30x 跳转，本层看不到 —— 要彻底堵必须在连接层过滤（自带解析器 / 中间代理），
+成本远大于收益，暂不做。
+
+新增 3 组单测（已知绕过全集 / 公网 v4+v6 不误伤 / 解析到内网要拒 + 解析失败不编假错）。
+
 ## [0.8.1] - 2026-11-25
 
 ### Fixed — 站点字幕可能是**别的视频**的，却被静默采用（#99）

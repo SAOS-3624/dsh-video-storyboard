@@ -12,7 +12,7 @@ import {
   DEFAULT_UA, discoverYtdlp, explainYtdlpError, formatSelector, resolveAuth, runProcess,
   summariseInfo, unwrapSingle,
 } from './ytdlp.js';
-import { assertFetchableUrl, normalizeUrl } from './url.js';
+import { assertFetchableUrlResolved, normalizeUrl } from './url.js';
 
 /**
  * 直链是有签名的临时凭证，只在进程内存里留一会儿。
@@ -95,7 +95,7 @@ export async function resolveDirectUrl(input, opts = {}) {
     useCache = true,
   } = opts;
 
-  const url = assertFetchableUrl(input);
+  const url = await assertFetchableUrlResolved(input);
   const normalized = normalizeUrl(url);
   if (useCache) {
     const hit = recallDirect(normalized, height);
