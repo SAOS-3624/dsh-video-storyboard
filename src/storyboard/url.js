@@ -18,21 +18,117 @@ export function isHttpUrl(value) {
   }
 }
 
-const PRIVATE_HOST = [
-  /^localhost$/i,
-  /^127\./,
-  /^0\./,
-  /^10\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^169\.254\./,
-  /^\[?::1\]?$/,
-  /^\[?f[cd][0-9a-f]{2}:/i,
+/** 内网/保留网段：v4 用 [基址, 前缀长度]，v6 单独判（见 `v6IsPrivate`）。 */
+const V4_BLOCKS = [
+  [0x00000000, 8],    // 0.0.0.0/8      "本网络"
+  [0x0a000000, 8],    // 10.0.0.0/8
+  [0x64400000, 10],   // 100.64.0.0/10  CGNAT
+  [0x7f000000, 8],    // 127.0.0.0/8
+  [0xa9fe0000, 16],   // 169.254.0.0/16 链路本地 + 云元数据
+  [0xac100000, 12],   // 172.16.0.0/12
+  [0xc0000000, 24],   // 192.0.0.0/24
+  [0xc0000200, 24],   // 192.0.2.0/24   TEST-NET-1
+  [0xc0586300, 24],   // 192.88.99.0/24 6to4 中继
+  [0xc0a80000, 16],   // 192.168.0.0/16
+  [0xc6120000, 15],   // 198.18.0.0/15  基准测试网段
+  [0xc6336400, 24],   // 198.51.100.0/24 TEST-NET-2
+  [0xcb007100, 24],   // 203.0.113.0/24 TEST-NET-3
+  [0xe0000000, 4],    // 224.0.0.0/4    组播
+  [0xf0000000, 4],    // 240.0.0.0/4    保留 + 广播
 ];
+
+/** 单标签主机名（`nas`、`router`、`intranet`）只可能解析到内网 —— 公网没有这种名字。 */
+const PRIVATE_NAME = [
+  /^localhost$/i,
+  /\.localhost$/i,
+  /\.local$/i,
+  /\.internal$/i,
+  /\.home\.arpa$/i,
+];
+
+/**
+ * 归一化主机名：去方括号、去**尾随点**（`localhost.` 是合法写法，也是绕过点）。
+ * 归到小写后再判，否则 `LOCALHOST` 又是一条漏网的。
+ */
+export function normalizeHost(hostname) {
+  return String(hostname).trim().toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+}
+
+function v4IsPrivate(ip) {
+  const n = ip.split('.').reduce((acc, part) => (acc << 8) + Number(part), 0) >>> 0;
+  return V4_BLOCKS.some(([base, bits]) => (n >>> (32 - bits)) === (base >>> (32 - bits)));
+}
+
+/** 把 `::ffff:7f00:1` 这类展开成 8 个 16 位组；带点分尾（`::ffff:127.0.0.1`）也吃。 */
+function expandV6(raw) {
+  let ip = raw.replace(/^\[|\]$/g, '');
+  const tail = ip.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  let tailGroups = [];
+  if (tail) {
+    const oct = tail[1].split('.').map(Number);
+    tailGroups = [(oct[0] << 8) | oct[1], (oct[2] << 8) | oct[3]];
+    ip = ip.slice(0, -tail[1].length).replace(/:$/, '::');
+  }
+  const [head, rest] = ip.split('::');
+  const left = head ? head.split(':').filter(Boolean).map((g) => parseInt(g, 16)) : [];
+  const right = rest === undefined
+    ? []
+    : rest.split(':').filter(Boolean).map((g) => parseInt(g, 16));
+  const groups = [...left, ...tailGroups, ...right];
+  if (rest !== undefined) {
+    const fill = 8 - groups.length;
+    if (fill < 0) return null;
+    return [...left, ...Array(fill).fill(0), ...tailGroups, ...right];
+  }
+  return groups.length === 8 ? groups : null;
+}
+
+/**
+ * v6 私有判据：`::`、`::1`、fe80::/10、fc00::/7，以及**IPv4 映射/兼容地址**。
+ * 最后一条是本轮事故的主角：`http://[::ffff:127.0.0.1]/` 的 hostname 是 `[::ffff:7f00:1]`，
+ * 正则白名单看它就是个普通 v6，于是回环被放过去了（AploSec 2026-12-03 报告）。
+ */
+function v6IsPrivate(raw) {
+  const g = expandV6(raw);
+  if (!g) return false;
+  if (g.every((x) => x === 0)) return true;                       // ::
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1
+  if ((g[0] & 0xffc0) === 0xfe80) return true;                    // fe80::/10 链路本地
+  if ((g[0] & 0xfe00) === 0xfc00) return true;                    // fc00::/7 ULA
+  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) {
+    // ::ffff:a.b.c.d（映射）与 ::a.b.c.d（兼容）
+    const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+    return v4IsPrivate(v4);
+  }
+  return false;
+}
+
+/** 一个字面地址是不是内网（v4 / v6 都吃，非 IP 一律 false）。 */
+export function isPrivateAddress(raw) {
+  const host = normalizeHost(raw);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return v4IsPrivate(host);
+  if (/:/.test(host)) return v6IsPrivate(host);
+  return false;
+}
+
+function hostIsPrivateLiteral(hostname) {
+  const host = normalizeHost(hostname);
+  if (!host) return true;
+  if (isPrivateAddress(host)) return true;
+  if (PRIVATE_NAME.some((re) => re.test(host))) return true;
+  // 没有点、又不是 IP ⇒ 单标签内网名
+  if (!host.includes('.') && !/:/.test(host)) return true;
+  return false;
+}
 
 /**
  * 允许的链接：只放 http(s)，且**拒绝内网地址**。
  * 理由不是洁癖 —— yt-dlp 会把链接交给 ffmpeg，一个 169.254.169.254 就能把云元数据读出来。
+ *
+ * 这里只判**字面量**（同步、无 IO）。域名解析出来是内网的（`nas.example.com → 10.0.0.5`）
+ * 得用 `assertFetchableUrlResolved`，异步那版才是给真正要发请求的地方用的。
  */
 export function assertFetchableUrl(raw) {
   const value = String(raw).trim();
@@ -40,8 +136,38 @@ export function assertFetchableUrl(raw) {
     throw new Error('only http(s) links are fetched; for a local file pass the path directly');
   }
   const { hostname } = new URL(value);
-  if (PRIVATE_HOST.some((re) => re.test(hostname))) {
+  if (hostIsPrivateLiteral(hostname)) {
     throw new Error(`refusing to fetch a private/loopback host: ${hostname}`);
+  }
+  return value;
+}
+
+/**
+ * 同上，但**把域名解析出来再判一遍**。
+ *
+ * 为什么必须有这一版：字面量检查挡不住 `http://evil.example/`（A 记录指向 127.0.0.1）。
+ * 发给 yt-dlp 之前必须走这里 —— 否则"守卫生效"只是错觉。
+ *
+ * 残留风险（已写进 SECURITY.md）：DNS rebinding（解析时公网、连接时内网）和 yt-dlp
+ * 自己跟随的 30x 跳转，本层看不到。要彻底堵得在连接层过滤，成本远大于收益。
+ */
+export async function assertFetchableUrlResolved(raw, { lookup } = {}) {
+  const value = assertFetchableUrl(raw);
+  const { hostname } = new URL(value);
+  const host = normalizeHost(hostname);
+  if (isPrivateAddress(host)) return value;
+
+  const resolve = lookup ?? (await import('node:dns')).promises.lookup;
+  let addrs;
+  try {
+    addrs = await resolve(host, { all: true, verbatim: true });
+  } catch {
+    return value; // 解析不了 ⇒ 握手也失败，交给 yt-dlp 报原始错误，别在这里编个假错
+  }
+  for (const a of Array.isArray(addrs) ? addrs : [addrs]) {
+    if (a?.address && isPrivateAddress(a.address)) {
+      throw new Error(`refusing to fetch ${host}: it resolves to a private host (${a.address})`);
+    }
   }
   return value;
 }

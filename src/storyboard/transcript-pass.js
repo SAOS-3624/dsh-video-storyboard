@@ -51,7 +51,8 @@ const cutRange = (segments, from, to) => (Array.isArray(segments) ? segments : [
  */
 export function subtitleMissSource({ remote = null, willTranscribe = false } = {}) {
   if (willTranscribe) return null;
-  if (remote && !remote.ok && (remote.reason === 'no-ytdlp' || remote.reason === 'failed')) {
+  if (remote && !remote.ok
+    && (remote.reason === 'no-ytdlp' || remote.reason === 'failed' || remote.reason === 'refused')) {
     return {
       source: 'subtitle-failed',
       reason: String(remote.reason),
