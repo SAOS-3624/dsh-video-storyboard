@@ -15,8 +15,12 @@
 
 import { spawn } from 'node:child_process';
 
+import { httpInputArgs } from './http-input.js';
 import { DEFAULT_FFMPEG } from './probe.js';
 import { headerHeight } from './tiers.js';
+
+// 老位置继续导出：外部（含既有测试）一直从 sheet.js 拿这个函数。
+export { httpInputArgs };
 
 export const BACKGROUND = [18, 18, 20];
 export const PAD_FILL = [42, 42, 46];
@@ -364,7 +368,7 @@ export function sharpness(buf, width, height) {
 export async function extractSharpest(opts) {
   const {
     input, at, dur, cellW, cellH, ffmpegPath = DEFAULT_FFMPEG,
-    candidates = 3, margin = 0.25, timeoutMs, http, crop = null,
+    candidates = 3, margin = 0.25, timeoutMs, http, crop = null, fit = 'cover',
   } = opts;
   const safeDur = Math.max(0, dur || 0);
   const pad = Math.min(margin, safeDur / 3);
@@ -378,7 +382,7 @@ export async function extractSharpest(opts) {
   // 截断录制里末尾候选会越界（ffmpeg exit 0 + stdout 0 字节）。不能因为一个候选失败
   // 就丢掉另外两个可解候选 —— 一次失败会让整张分镜归零（issue #30）。
   const settled = await Promise.allSettled(times.map((t) =>
-    extractFrameRaw({ input, at: t, cellW, cellH, ffmpegPath, timeoutMs, http, crop })
+    extractFrameRaw({ input, at: t, cellW, cellH, ffmpegPath, timeoutMs, http, crop, fit })
       .then((f) => ({ ...f, sharp: sharpness(f.buffer, cellW, cellH) }))));
   const picked = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
   if (picked.length === 0) {
@@ -415,6 +419,9 @@ function exec(args, { input, timeoutMs = 120_000 } = {}) {
  *
  * `cropBox` 给了就**先把画面裁到内容区**（去掉黑边）再缩放 —— 黑边不会被搬进格子，
  * 也就不会为纯黑像素付 token。裁的只是检测出来的边，不是画面内容（见 probe.detectContentBox）。
+ *
+ * ⚠️ `cropBox` 是**源像素坐标**：它必须和这条流自己的宽高同一坐标系。
+ * 把扫描副本（480×640）上量出来的框套到 1080p 直链上，等于只取左上角一块 —— 见 frames.js 的 remoteCrop。
  */
 export const coverFilter = (cellW, cellH, cropBox = null) => {
   const head = cropBox
@@ -424,33 +431,39 @@ export const coverFilter = (cellW, cellH, cropBox = null) => {
   return `${head}scale=${cellW}:${cellH}:force_original_aspect_ratio=increase,crop=${cellW}:${cellH}`;
 };
 
-const PTS_RE = /pts_time:([0-9.]+)/g;
-
 /**
- * 远程取帧时要带的 HTTP 头。
- * B 站 CDN 对**空 UA 直接 403**（实测），Referer 也校验；两个都必须放在 `-i` 之前。
- * 本地路径不产生任何额外参数 —— 不能给所有调用都塞 header，那会让 ffmpeg 报未知选项以外的问题。
+ * contain 缩放：等比缩到**完整装进** cell，多出来的地方补黑边（绝不丢画面）。
+ *
+ * 只用于高清保全分支：那条流上没法验证黑边（探测失败、框不合法、或内容比例和布局对不上），
+ * 这时宁可给格子两侧留黑，也不能按扫描副本的框去裁高清画面。
+ * 不带前置 `crop` —— 这个分支的语义就是"一像素都不裁"。
  */
-export function httpInputArgs(input, http) {
-  if (!http || !/^https?:\/\//i.test(String(input))) return [];
-  const args = [];
-  if (http.userAgent) args.push('-user_agent', http.userAgent);
-  if (http.referer) args.push('-referer', http.referer);
-  return args;
-}
+export const containFilter = (cellW, cellH) => {
+  const w = Math.max(2, Math.round(cellW));
+  const h = Math.max(2, Math.round(cellH));
+  return `scale=${w}:${h}:force_original_aspect_ratio=decrease,format=rgb24,`
+    + `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black`;
+};
+
+const PTS_RE = /pts_time:([0-9.]+)/g;
 
 /**
  * 取一帧，返回 rawvideo rgb24（正好 cellW*cellH*3 字节）与真实时刻。
  * @param {{input:string, at:number, dur?:number, cellW:number, cellH:number,
  *          ffmpegPath?:string, mode?:'mid'|'thumb', timeoutMs?:number,
- *          http?:{userAgent?:string, referer?:string}}} opts
+ *          http?:{userAgent?:string, referer?:string},
+ *          crop?:{x:number,y:number,w:number,h:number}|null,
+ *          fit?:'cover'|'contain'}} opts
  */
 export async function extractFrameRaw(opts) {
   const {
     input, at, dur, cellW, cellH, ffmpegPath = DEFAULT_FFMPEG, mode = 'mid', timeoutMs, http,
-    crop = null,
+    crop = null, fit = 'cover',
   } = opts;
-  const filter = coverFilter(cellW, cellH, crop);
+  // contain 是"一像素都不裁"的分支：它**不吃 crop**，也不做居中 cover。
+  const filter = fit === 'contain'
+    ? containFilter(cellW, cellH)
+    : coverFilter(cellW, cellH, crop);
   const netArgs = httpInputArgs(input, http);
   const need = cellW * cellH * 3;
   const baseSeek = mode === 'thumb' && dur > 0 ? at : (dur > 0 ? at + dur / 2 : at);

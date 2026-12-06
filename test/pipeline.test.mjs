@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import {
-  runStoryboard, formatManifest, formatPlanPreview, saveStoryboards,
+  runStoryboard, formatManifest, formatPlanPreview, saveStoryboards, prepareRemoteCrop,
 } from '../src/storyboard/pipeline.js';
 import { imageTokens } from '../src/storyboard/tiers.js';
 import { lookupCell } from '../src/storyboard/cells.js';
@@ -811,17 +811,32 @@ test('e2e: precomputed 的切点不许被模型接管（默认 lnn 也不行）'
   assert.match(r.sceneDetector.note, /precomputed/, '要写明为什么没跑模型');
 });
 
-/* ---------------------------------------------------------------- 高清取帧的裁剪框（回归） */
+/* ---------------------------------------------------------------- 高清取帧的裁剪策略 */
 
 /**
- * `video_zoom` 把**扫描副本坐标系**的 contentBox 拼进高清流的滤镜，等于只取左上角一块再放大。
- * 这条用例走 `runStoryboard` 的真实取帧路径：高清源里埋一个扫描副本没有的标记，
- * 只有真的用了高清流、且没被扫描框裁掉，标记才会出现在成图里。
+ * 本次修的 bug：`video_zoom` 把**扫描副本坐标系**的 contentBox 拼进高清流的滤镜，
+ * 等于只取左上角一块再放大（竖版 2.25×、横版 3.00×）。
  *
- * ⚠️ 在修复前这条会红 —— 它是先落地的失败用例。
+ * 下面两头都测：
+ *  - `prepareRemoteCrop` 的分支（纯决策，本地文件当"高清源"用，不联网）；
+ *  - `runStoryboard` 端到端：高清源里藏一个扫描副本没有的标记，只有真的用了高清流才看得见。
  */
 
-/** 白底 + 左上红块 +（可选）右下品红标记：用来区分"内容还在"和"高清独有" */
+/** 黑底 + 中间白内容 + 可选红标记；用于造"有黑边"的素材 */
+async function makeBoxedVideo(file, [w, h], rect, marks = [], secs = 2) {
+  const filters = [`drawbox=x=${rect.x}:y=${rect.y}:w=${rect.w}:h=${rect.h}:color=white@1:t=fill`];
+  for (const m of marks) {
+    filters.push(`drawbox=x=${m.x}:y=${m.y}:w=${m.w}:h=${m.h}:color=${m.color ?? 'red'}@1:t=fill`);
+  }
+  await run(DEFAULT_FFMPEG, [
+    '-hide_banner', '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `color=c=black:s=${w}x${h}:r=10:d=${secs}`,
+    '-vf', filters.join(','), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', file,
+  ]);
+  return file;
+}
+
+/** 白底 + 左上红块 +（可选）右下品红标记：全画幅素材 */
 async function makeFullVideo(file, [w, h], withMarker, secs = 2) {
   const filters = [
     `drawbox=x=${Math.round(w * 0.05)}:y=${Math.round(h * 0.05)}:w=${Math.round(w * 0.05)}:h=${Math.round(h * 0.05)}:color=red@1:t=fill`,
@@ -849,6 +864,71 @@ function countColor(sheet, pred) {
 const isMagenta = (r, g, b) => r > 140 && g < 110 && b > 140;
 const isRed = (r, g, b) => r > 140 && g < 110 && b < 110;
 
+test('prepareRemoteCrop: 没有高清源 / 扫描副本没黑边 → 不探测，原样 cover', async () => {
+  const noRemote = await prepareRemoteCrop({
+    remoteFrame: null, contentBox: { x: 0, y: 0, w: 640, h: 360 }, viewAspect: 16 / 9,
+  });
+  assert.deepEqual(noRemote, { remoteCrop: null, remoteFit: 'cover' });
+
+  // 全画幅 + 一个根本不存在的 URI：若真的去探测就会耗时/失败并落到 contain，
+  // 这里返回 cover 即证明"无黑边不探测"
+  const fullFrame = await prepareRemoteCrop({
+    remoteFrame: { uri: join(tmpdir(), 'definitely-missing-zoom.mp4'), http: null },
+    contentBox: { x: 0, y: 0, w: 640, h: 360 },
+    padX: 0, padY: 0,
+    viewAspect: 16 / 9,
+  });
+  assert.deepEqual(fullFrame, { remoteCrop: null, remoteFit: 'cover' });
+});
+
+test('prepareRemoteCrop: 扫描副本有黑边但高清探测失败 → contain 保全', async (t) => {
+  if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
+  const strategy = await prepareRemoteCrop({
+    remoteFrame: { uri: join(tmpdir(), 'definitely-missing-zoom.mp4'), http: null },
+    contentBox: { x: 160, y: 0, w: 320, h: 360 },
+    padX: 0.5, padY: 0,
+    viewAspect: 320 / 360,
+  });
+  assert.deepEqual(strategy, { remoteCrop: null, remoteFit: 'contain' });
+});
+
+test('prepareRemoteCrop: 高清流上重新量框（不是拿扫描框乘比例）', async (t) => {
+  if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pipe-remote-box-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // 高清：左右黑柱 + 中间 960×1080 内容（与扫描副本 320×360 同比例、坐标不同）
+  const hd = await makeBoxedVideo(join(dir, 'hd-boxed.mp4'), [1920, 1080], { x: 480, y: 0, w: 960, h: 1080 });
+
+  const strategy = await prepareRemoteCrop({
+    remoteFrame: { uri: hd, http: null },
+    contentBox: { x: 160, y: 0, w: 320, h: 360 },
+    padX: 0.5, padY: 0,
+    viewAspect: 320 / 360,
+    duration: 2,
+  });
+  assert.equal(strategy.remoteFit, 'cover');
+  assert.ok(strategy.remoteCrop, '高清流有真实黑边时必须给出高清坐标系的框');
+  assert.ok(Math.abs(strategy.remoteCrop.w - 960) <= 4, `高清框宽度应≈960，实得 ${strategy.remoteCrop.w}`);
+  assert.ok(Math.abs(strategy.remoteCrop.x - 480) <= 4, `高清框起点应≈480，实得 ${strategy.remoteCrop.x}`);
+});
+
+test('prepareRemoteCrop: 高清内容比例与布局不符 → contain', async (t) => {
+  if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pipe-remote-mismatch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // 高清是 2.37:1 的宽内容，而扫描布局是 8:9 的窄内容 → 不能拿它的框
+  const hd = await makeBoxedVideo(join(dir, 'hd-wide.mp4'), [1920, 1080], { x: 0, y: 135, w: 1920, h: 810 });
+
+  const strategy = await prepareRemoteCrop({
+    remoteFrame: { uri: hd, http: null },
+    contentBox: { x: 160, y: 0, w: 320, h: 360 },
+    padX: 0.5, padY: 0,
+    viewAspect: 320 / 360,
+    duration: 2,
+  });
+  assert.deepEqual(strategy, { remoteCrop: null, remoteFit: 'contain' });
+});
+
 test('e2e: 全画幅扫描 + 高清直链 → 高清独有标记必须出现在成图里', async (t) => {
   if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pipe-hd-'));
@@ -866,4 +946,28 @@ test('e2e: 全画幅扫描 + 高清直链 → 高清独有标记必须出现在�
   assert.ok(countColor(sheet, isMagenta) > 0,
     '右下品红标记只在 1080p 流里；它出现 = 真的取了高清帧且没被扫描框裁掉');
   assert.ok(countColor(sheet, isRed) > 0, '左上红块也得在');
+});
+
+test('e2e: 有黑边的素材 → 高清框在高清流上另量，内容不被切掉', async (t) => {
+  if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pipe-hd-boxed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // 扫描：左右黑柱，内容 320×360，内容靠边处各一个红标记
+  const scan = await makeBoxedVideo(join(dir, 'scan.mp4'), [640, 360], { x: 160, y: 0, w: 320, h: 360 }, [
+    { x: 168, y: 20, w: 20, h: 40 }, { x: 452, y: 300, w: 20, h: 40 },
+  ]);
+  // 高清：同样比例，但内容 960×1080 居中；标记按同样相对位置放大
+  const hd = await makeBoxedVideo(join(dir, 'hd.mp4'), [1920, 1080], { x: 480, y: 0, w: 960, h: 1080 }, [
+    { x: 504, y: 60, w: 60, h: 120 }, { x: 1356, y: 900, w: 60, h: 120 },
+  ]);
+
+  const r = await runStoryboard({
+    input: scan, frameSource: { uri: hd, http: null },
+    transcript: 'off', audioStrip: false, encode: false, cache: false,
+    maxFrames: 2, burn: 'none',
+  });
+  const sheet = r.sheets[0];
+  // 两侧标记都在 = 高清框没有把内容边缘切掉（套扫描框会只剩左半，右侧标记消失）
+  assert.ok(countColor(sheet, isRed) >= 2,
+    `两侧红标记都应保留，实得 ${countColor(sheet, isRed)} 个红色像素`);
 });

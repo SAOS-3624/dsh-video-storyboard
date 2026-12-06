@@ -75,3 +75,92 @@ test('parseCropdetect: 没有 crop 行 / 尺寸为 0 都返回 null', () => {
   assert.equal(parseCropdetect(undefined), null);
   assert.equal(parseCropdetect('crop=0:720:0:0'), null);
 });
+
+/* ---------------------------------------------------------------- 远程探测的 HTTP 头 */
+
+/**
+ * 高清 zoom 要在**远程流**上探尺寸和净画幅。B 站 CDN 对空 UA 直接 403，
+ * 所以探测和取帧必须带同一组头 —— `httpInputArgs` 抽出来单放一个模块就是为了这个。
+ *
+ * 这里的服务器只在 UA 对上时才给数据（且实现 Range，ffprobe 要 seek）。
+ */
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { stat, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+import { detectContentBox, probeVideo, DEFAULT_FFMPEG } from '../src/storyboard/probe.js';
+import { httpInputArgs } from '../src/storyboard/http-input.js';
+
+const runCmd = promisify(execFile);
+let ffmpegOk = false;
+try { await runCmd(DEFAULT_FFMPEG, ['-version']); ffmpegOk = true; } catch { /* 无 ffmpeg */ }
+
+test('httpInputArgs: 只有 http(s) 且给了头才产生参数，且顺序固定在 -i 之前', () => {
+  assert.deepEqual(httpInputArgs('/local/file.mp4', { userAgent: 'x' }), []);
+  assert.deepEqual(httpInputArgs('https://a/b.mp4', null), []);
+  assert.deepEqual(httpInputArgs('https://a/b.mp4', { userAgent: 'UA', referer: 'R' }),
+    ['-user_agent', 'UA', '-referer', 'R']);
+  assert.deepEqual(httpInputArgs('https://a/b.mp4', { referer: 'R' }), ['-referer', 'R']);
+});
+
+test('远程探测：探测与净画幅检测都会带上 UA（服务器不认就 403）', async (t) => {
+  if (!ffmpegOk) return t.skip('ffmpeg not available');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-probe-http-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'hd.mp4');
+  await runCmd(DEFAULT_FFMPEG, [
+    '-hide_banner', '-v', 'error', '-y', '-f', 'lavfi',
+    '-i', 'color=c=white:s=640x360:r=10:d=2',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', file,
+  ]);
+
+  const needUa = 'dsh-zoom-probe-test';
+  const server = createServer(async (req, res) => {
+    if (req.headers['user-agent'] !== needUa) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    const size = (await stat(file)).size;
+    const range = req.headers.range;
+    if (range) {
+      const [startRaw, endRaw] = range.replace(/bytes=/, '').split('-');
+      const start = Number(startRaw) || 0;
+      const end = endRaw ? Number(endRaw) : size - 1;
+      res.writeHead(206, {
+        'Content-Type': 'video/mp4',
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+      });
+      createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': size,
+    });
+    createReadStream(file).pipe(res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/hd.mp4`;
+
+  await assert.rejects(
+    () => probeVideo(url, { timeoutMs: 5000 }),
+    '不带 UA 的探测应被服务器 403 拒掉',
+  );
+
+  const info = await probeVideo(url, { http: { userAgent: needUa }, timeoutMs: 8000 });
+  assert.equal(info.width, 640);
+  assert.equal(info.height, 360);
+
+  const box = await detectContentBox({
+    input: url, width: 640, height: 360, duration: 2,
+    http: { userAgent: needUa }, timeoutMs: 8000,
+  });
+  assert.ok(box, '带 UA 的净画幅检测应能跑通');
+  assert.ok(box.w >= 600 && box.h >= 330, `全白画面应接近全画幅，实得 ${box.w}x${box.h}`);
+});

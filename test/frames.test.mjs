@@ -245,3 +245,31 @@ test('extractFrameWithFallback: 高清取帧失败 → local-fallback，且与�
   assert.deepEqual(fallback.buffer, localOnly.buffer, '回退必须逐字节等于纯本地输出');
   assert.equal(fallback.t, localOnly.t);
 });
+
+test('extractFrameWithFallback: remoteFit="contain" 铺黑边保全画面', async (t) => {
+  if (!ffmpegReady) return t.skip('ffmpeg not available');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-frames-contain-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hd = await makeMarkedVideo(join(dir, 'hd.mp4'), [1920, 1080], true);
+
+  // 目标格 4:3，源 16:9 → contain 上下补黑边，左右不动
+  const shot = await extractFrameWithFallback({
+    input: hd,
+    remote: { uri: hd, http: null },
+    at: 0.5, dur: 0, cellW: 320, cellH: 240,
+    ffmpegPath: DEFAULT_FFMPEG,
+    crop: null,
+    remoteCrop: null, remoteFit: 'contain',
+  });
+  assert.equal(shot.via, 'remote');
+  assert.equal(shot.buffer.length, 320 * 240 * 3);
+  assert.ok(hasMagentaBottomRight(shot.buffer, 320, 240), '品红标记仍在（只是被整体缩进格子）');
+
+  const pixel = (x, y) => {
+    const i = (y * 320 + x) * 3;
+    return [shot.buffer[i], shot.buffer[i + 1], shot.buffer[i + 2]];
+  };
+  const top = pixel(160, 2);
+  assert.ok(top[0] < 60 && top[1] < 60 && top[2] < 60,
+    `contain 应在顶部补黑边，实得 ${JSON.stringify(top)}`);
+});

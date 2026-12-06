@@ -10,6 +10,7 @@
 import { execFile } from 'node:child_process';
 
 import { DEFAULT_FFMPEG, DEFAULT_FFPROBE, describeMediaSearch } from './binaries.js';
+import { httpInputArgs } from './http-input.js';
 
 /**
  * 回调式 execFile，**不用 promisify**。
@@ -59,32 +60,50 @@ export function parseCropdetect(stderr) {
  *
  * 失败一律返回 null —— 拿不到就不能瞎裁，宁可留着黑边。
  *
+ * @param {{input:string, width:number, height:number, duration:number,
+ *          ffmpegPath?:string, timeoutMs?:number, http?:object|null,
+ *          strict?:boolean}} opts
+ *   - `http`：远程直链要带 UA/Referer，必须和取帧那一步用同一组头
+ *   - `timeoutMs`：**整次检测**的预算，各采样点共享剩余额度
+ *   - `strict`：任一采样点失败就整体返回 null（高清取帧分支用；本地仍走宽松模式）
  * @returns {Promise<{x:number,y:number,w:number,h:number}|null>}
  */
 export async function detectContentBox({
   input, width, height, duration, ffmpegPath = DEFAULT_FFMPEG, timeoutMs = 15_000,
+  http = null, strict = false,
 }) {
   const W = Number(width) || 0;
   const H = Number(height) || 0;
   const dur = Number(duration) || 0;
   if (!(W > 0 && H > 0)) return null;
   const spots = dur > 3 ? [dur / 3, (dur * 2) / 3] : [0];
+  const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 0);
   const boxes = [];
   for (const at of spots) {
+    // 共享预算：前一个采样点慢，后面的就只剩残值；耗尽直接判失败
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      if (strict) return null;
+      break;
+    }
     try {
       const { stderr } = await run(ffmpegPath, [
         '-hide_banner', '-nostdin', '-v', 'info',
-        '-ss', String(Math.max(0, at)), '-t', '0.6', '-i', input,
+        '-ss', String(Math.max(0, at)), '-t', '0.6',
+        ...httpInputArgs(input, http), '-i', input,
         '-an', '-sn', '-vf', 'cropdetect=limit=24:round=2:reset=1',
         '-frames:v', '18', '-f', 'null', '-',
-      ], { maxBuffer: 8 * 1024 * 1024, timeout: timeoutMs });
+      ], { maxBuffer: 8 * 1024 * 1024, timeout: remaining });
       const box = parseCropdetect(stderr);
       if (box) boxes.push(box);
+      else if (strict) return null;
     } catch {
-      /* 这一处抽不到就算了，另一处还能用 */
+      /* 宽松模式：这一处抽不到就算了，另一处还能用 */
+      if (strict) return null;
     }
   }
   if (!boxes.length) return null;
+  if (strict && boxes.length < spots.length) return null;
   // 并集：x 取最小、右边取最大 —— 任一采样点里有内容的地方都不能裁掉
   const x0 = Math.min(...boxes.map((b) => b.x));
   const y0 = Math.min(...boxes.map((b) => b.y));
@@ -159,13 +178,16 @@ export function uprightSize(codedWidth, codedHeight, rotation) {
 /** 末尾避让量：等分采样最后一帧若取 duration，会落在"不存在的帧"上 */
 export const endEdge = (fps) => (fps > 0 ? 0.5 / fps : 0.02);
 
-export async function probeVideo(input, { ffprobePath = DEFAULT_FFPROBE } = {}) {
+export async function probeVideo(input, {
+  ffprobePath = DEFAULT_FFPROBE, http = null, timeoutMs,
+} = {}) {
   let stdout;
   try {
     ({ stdout } = await run(
       ffprobePath,
-      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', input],
-      { maxBuffer: 8 * 1024 * 1024 },
+      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams',
+        ...httpInputArgs(input, http), input],
+      { maxBuffer: 8 * 1024 * 1024, ...(timeoutMs ? { timeout: timeoutMs } : {}) },
     ));
   } catch (error) {
     if (error?.code === 'ENOENT') {
