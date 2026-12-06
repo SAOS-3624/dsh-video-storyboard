@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.8.5] - 2026-12-06
+
+### Fixed — `quality` 参数从来没被读过（文档说有、代码没有）
+
+`tool-spec` 与 `help` 一直写着"`quality` 选下载高度（low/medium/high = 360/720/1080）"，
+但 `fetchOptionsFor()` 只读 `scanHeight` —— 模型传 `quality:"high"` 下载高度一点不变，
+清单里也一个字不提。现在按 kind 分表映射（board 360/720/1080、zoom 480/720/1080），
+`scanHeight` 仍然优先；zoom 的 `quality` 同时管两个高度（它说的是"特写高度"）。
+
+### Fixed — `video_subtitles` 的 `times` 是"写了却永远收不到"
+
+handler 读 `args.times`、校验器也验它，但 schema 里没有这个参数 —— 宿主按 schema 过滤，
+模型传了也到不了 handler。已补上声明，并把 `test/schema-audit` 的覆盖面从 5 个工具扩到 8 个
+（subtitles / index / danmaku 一直不在审计里，这个口子就是它漏出去的）。
+
+### Fixed — 配置里写错取帧算法名会静默降级
+
+`readSceneConfig()` 认出"canny"这类名字时会生成一句 note，但 `boardOptions()` 只往下传归一后的
+`mode`，note 被丢掉 —— 用户改了配置、什么都没发生、清单里也不提。现在 note 透传到清单；
+同时删掉 `pipeline.js` 里那条要求 `sceneMode === 'hsv'` 的判断（默认算法改成 lnn 之后它永远不成立）。
+
+### Fixed — 硬件解码在拿不到 stderr 时按"成功"处理
+
+`hwaccel.js` 靠 stderr 里的 "Failed / doesn't support" 判断"exit 0 但其实回退了软解"。
+如果宿主那版 `promisify(execFile)` 丢了 stderr（`probe.js` 头注释记过这个坑），正则测试
+`/re/.test(undefined)` 恒为 false → 不可用的 hwaccel 被缓存起来一直复用。
+现在拿不到 stderr 就直接跳过这一档（退回软解，宁可慢不可死）。
+
+### Fixed — ASR 端点探测失败时定时器不清
+
+`clearTimeout` 写在 `await fetch` 后面那一行，而端点没起来时 fetch 必然 reject（常态分支）——
+每次探测留一个活动定时器，CLI 退出被白白拖住 1.5~3 秒。两处都挪进 `finally`。
+
+### Changed — 同一个事实只留一处
+
+- `SIGNIFICANT_PAD = 0.005` 与写在清单里的字面量 `0.005` 是同一个判据，改用常量。
+- "多开一张图的代价"以前三处各写 `1.02`（`pack` 默认值、`pipeline` 兜底、`tiers.BIN_COST`），
+  现在 `DEFAULT_BIN_COST` 由 `tiers.BIN_COST.standard` 派生，另两处引用它。
+- 扫描与模型那一遍的解码参数抽成 `scan.frameDecodeArgs()`：以前靠 `shadow.js` 一句注释
+  "必须与 scan.js 逐字一致"保证 —— 改一处忘了另一处，分歧率就变成噪声。
+- `autoStrategyEnabled()` 不再自己拼一遍 `DSH_HOME` + 读第二遍 `video.json`，走 `user-config`。
+
+### Removed
+
+- `audio.js` 的"语音/音乐判别"整块（`rhythmProfile` / `measureEnvelope` / 调制谱，125 行）：
+  全仓库零调用方、不在 `exports` 里，只被自己的测试引用 —— 测试一并删除。
+- `format.js` 里 `plan.requested.cells` 那段（pipeline 的 `requested` 是字符串，`.cells` 恒 undefined）。
+
+### Docs
+
+- `pick` 的默认值是 **mid**（原文写 sharp，`frame@` 只在 sharp 下才打）。
+- `maxStrips` 默认 **24**（原文写 12；代码三处都是 24）。
+
 ## [0.8.4] - 2026-12-06
 
 ### Fixed — 链接视频的高清 `zoom` 被扫描框裁掉（PR #102，longlz112）

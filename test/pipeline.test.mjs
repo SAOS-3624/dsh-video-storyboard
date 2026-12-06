@@ -811,6 +811,27 @@ test('e2e: precomputed 的切点不许被模型接管（默认 lnn 也不行）'
   assert.match(r.sceneDetector.note, /precomputed/, '要写明为什么没跑模型');
 });
 
+/**
+ * `sceneNote` 是配置层的提示（"你写的算法名不认识，这次按 lnn 跑"）。
+ * board 以前只传归一后的 mode，这句提示被丢掉 —— 用户改了配置、什么都没发生、
+ * 清单里也一个字不提。这里钉住"传进来就一定要出现在清单里"。
+ */
+test('e2e: 配置层的 sceneNote 必须落到清单的 note 上（不是静默降级）', async (t) => {
+  if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-scenenote-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = await makeFixture(dir);
+
+  const r = await runStoryboard({
+    input: file, transcript: 'off', audioStrip: false, encode: false,
+    cache: false, maxFrames: 4, sceneDetector: 'lnn',
+    sceneNote: 'sceneDetector 不认识：canny；这次按 lnn 跑',
+    precomputed: { cuts: [{ t: 1 }], summary: { frames: 0, p90: 0 }, threshold: 12 },
+  });
+  assert.match(r.sceneDetector.note, /canny/, '配置写错的名字要出现在清单里');
+  assert.match(r.sceneDetector.note, /lnn/);
+});
+
 /* ---------------------------------------------------------------- 高清取帧的裁剪策略 */
 
 /**

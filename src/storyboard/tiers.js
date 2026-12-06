@@ -482,6 +482,14 @@ export const BIN_COST = Object.freeze({
 /** 默认从"标准"改成"紧凑"：实测同一段 5 分钟素材 19 张 → 10 张，画面还看得清。 */
 export const DEFAULT_STRATEGY = 'compact';
 
+/**
+ * `pack.solve()` 不带 binCost 时用什么。
+ *
+ * **唯一来源就在上面那张表**：以前 pack.js 的默认值、pipeline 的兜底、BIN_COST.standard
+ * 三处各写一个 `1.02`，值一样靠巧合，改一处另外两处照旧。
+ */
+export const DEFAULT_BIN_COST = BIN_COST.standard;
+
 /* ------------------------------------------------------------------ 自动选档 */
 
 /**

@@ -177,7 +177,7 @@ export function storyboardToolSpec() {
       pick: {
         type: 'string',
         enum: ['sharp', 'mid', 'thumb'],
-        description: 'Frame choice: sharp (default) / mid / thumb.',
+        description: 'Frame choice: mid (default) / sharp / thumb. sharp decodes 3 candidates per cell — only worth it for near-stills.',
       },
       burn: {
         type: 'string',
@@ -323,7 +323,7 @@ export function zoomToolSpec() {
       pick: {
         type: 'string',
         enum: ['sharp', 'mid', 'thumb'],
-        description: 'Frame choice: sharp (default) / mid / thumb.',
+        description: 'Frame choice: mid (default) / sharp / thumb. sharp decodes 3 candidates per cell — only worth it for near-stills.',
       },
       burn: {
         type: 'string',
@@ -649,11 +649,22 @@ export function subtitlesToolSpec() {
       },
       maxStrips: {
         type: 'integer',
-        description: 'How many strips (default 12).',
+        description: 'How many strips (default 24). Each strip is one row — more strips, taller image.',
       },
       stepSec: {
         type: 'number',
         description: 'Seconds between strips (default 3).',
+      },
+      /**
+       * 精确时间点。handler 一直在读它（`tools/subtitles.js:41` → `subtitle-strip.js` 的
+       * `times`），校验器也一直在验，但 schema 里没声明 —— 宿主按 schema 过滤参数，
+       * 模型传了也到不了 handler。这是 `test/schema-audit` 覆盖不到 subtitles 留下的口子，
+       * 现在把三个旁路工具一起纳进审计。
+       */
+      times: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Exact strip timestamps in seconds — one strip per entry, wins over from/to/stepSec.',
       },
       band: {
         type: 'array',

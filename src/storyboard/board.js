@@ -10,10 +10,6 @@
  *   换成三个真正决定画面的旋钮：**帧多少（maxFrames）、多大（strategy）、画布多大（budget）**。
  */
 
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-
 import { configuredNumber, configuredText, readVideoFile } from './user-config.js';
 import { readSceneConfig } from './shadow.js';
 
@@ -40,14 +36,12 @@ export function autoStrategyEnabled() {
   if (env !== undefined && env !== '') {
     return !/^(0|false|off|no)$/i.test(String(env).trim());
   }
-  try {
-    const home = process.env.DSH_HOME
-      || join(process.env.USERPROFILE || process.env.HOME || homedir(), '.dsh');
-    const cfg = JSON.parse(readFileSync(join(home, 'video.json'), 'utf8'));
-    const v = cfg?.storyboard?.auto;
-    if (typeof v === 'boolean') return v;
-    if (typeof v === 'string') return !/^(0|false|off|no)$/i.test(v.trim());
-  } catch { /* 没配置文件就是默认开 */ }
+  // 走 user-config 的唯一入口：路径规则（DSH_HOME / USERPROFILE / HOME）和"坏文件按空配置"
+  // 只在那边写一次。以前这里自己又拼了一遍路径、又 parse 了一遍 —— 同一份 video.json
+  // 一次调用读两次盘，且两份的容错口径可以慢慢长歪。
+  const v = readVideoFile()?.storyboard?.auto;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') return !/^(0|false|off|no)$/i.test(v.trim());
   return true;
 }
 
@@ -107,12 +101,33 @@ export function ocrFor(args = {}, detail = args.detail ?? 'med') {
   return detail === 'high';
 }
 
+/**
+ * `quality` → 下载高度（工具契约承诺过的东西，见 tool-spec/help）。
+ *
+ * 以前这里**只读 `scanHeight`**：模型按文档传 `quality:"high"`，下载高度一点没变、
+ * 清单里也不提，属于"文档说有、代码没有"的静默失效。两档映射本来就不同
+ * （分镜的格子小、zoom 要细节），所以按 kind 分表，别硬凑成一张。
+ */
+const QUALITY_HEIGHT = Object.freeze({
+  board: Object.freeze({ low: 360, medium: 720, high: 1080 }),
+  zoom: Object.freeze({ low: 480, medium: 720, high: 1080 }),
+});
+
+function qualityHeight(args = {}, kind = 'board') {
+  const q = String(args.quality ?? '').trim().toLowerCase();
+  const table = QUALITY_HEIGHT[kind] ?? QUALITY_HEIGHT.board;
+  return table[q] ?? null;
+}
+
 function fetchOptionsFor(args = {}, kind = 'board', geom = null) {
   // 下载清晰度跟着**格子最大尺寸**走，不再跟着预算的"名义值"走：
   // 默认画布 800×450 的 1 档格子就是整幅，720p（1280×720）已是 1.6 倍超采样，再高只是白下。
   // 阈值 300k 是"画布能放下 800×450"的分界：过了它就该给 720p，所以**默认 360k 仍然是 720p**，
   // 换画布口径不会偷偷把抓帧降到 480p（那样输出的像素就不是原来那张了）。
+  // 优先级：`scanHeight`（精确值）> `quality`（档位名）> 按画布算的默认值。
+  const byQuality = qualityHeight(args, kind);
   const scanHeight = args.scanHeight
+    ?? byQuality
     ?? (kind === 'board' ? ((geom ?? boardGeometry(args)).budget >= IMAGE_UPSCALE_AREA ? 720 : 480) : 360);
   return {
     cookies: args.cookies,
@@ -122,8 +137,9 @@ function fetchOptionsFor(args = {}, kind = 'board', geom = null) {
     // 不为一个兜底文件重新解析 + 重新下载（匿名重下高清会 503，2026-11-02 实报）。
     // **分镜不能开**：它的本地副本就是产出源，清晰度必须严格照参数走。
     ...(kind !== 'board' ? { reuseCached: true } : {}),
-    // zoom 回原始流取高清：它是"看细节"的，不该被 board 的像素预算拖低
-    ...(kind === 'zoom' ? { zoomHeight: args.zoomHeight ?? 1080 } : {}),
+    // zoom 回原始流取高清：它是"看细节"的，不该被 board 的像素预算拖低。
+    // `quality` 在 zoom 上说的是"特写高度"，所以两个高度一起跟着它走。
+    ...(kind === 'zoom' ? { zoomHeight: args.zoomHeight ?? byQuality ?? 1080 } : {}),
   };
 }
 
@@ -193,6 +209,9 @@ export function boardOptions(args = {}, { kind = 'board', frameSource = null } =
     pick: args.pick ?? 'mid',
     // 场景检测器（默认 hsv 时这里什么都不加，见上面 sceneOpts）
     ...sceneOpts,
+    // `readSceneConfig` 的"认不出这个名字"提示必须往下传：以前只传归一后的 mode，
+    // 于是配置写错的算法名会被静默换成默认算法，清单里一个字都不提
+    ...(scene.note ? { sceneNote: scene.note } : {}),
     // 三个调试旋钮原样透传（undefined 时 pipeline 用自己的默认值）
     ...(args.scanGap !== undefined ? { scanGap: args.scanGap } : {}),
     ...(args.integral !== undefined ? { integral: args.integral } : {}),

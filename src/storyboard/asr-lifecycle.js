@@ -67,14 +67,18 @@ export async function probeEndpoint(baseUrl, { fetchImpl = fetch, timeoutMs = 15
   const root = String(baseUrl ?? '').replace(/\/v1\/?$/, '').replace(/\/$/, '');
   if (!root) return false;
   for (const path of [healthPath, '/v1/models']) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       const res = await fetchImpl(`${root}${path}`, { signal: ctrl.signal });
-      clearTimeout(timer);
       if (res.ok) return true;
     } catch {
       /* 换下一个探测点 */
+    } finally {
+      // **必须在 finally 里清**：端点没起来时 fetch 必然 reject（这是常态分支），
+      // 以前 clearTimeout 写在 await 后面那一行，永远轮不到 → 每次探测留一个活动定时器，
+      // 两个 URL 各一个，CLI 退出被白白拖住 1.5~3 秒。
+      clearTimeout(timer);
     }
   }
   return false;
@@ -88,14 +92,15 @@ export async function probeEndpoint(baseUrl, { fetchImpl = fetch, timeoutMs = 15
 export async function stopViaHttp(baseUrl, { fetchImpl = fetch, timeoutMs = 3000 } = {}) {
   const root = String(baseUrl ?? '').replace(/\/v1\/?$/, '').replace(/\/$/, '');
   if (!root) return false;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const res = await fetchImpl(`${root}/shutdown`, { method: 'POST', signal: ctrl.signal });
-    clearTimeout(timer);
     return res.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

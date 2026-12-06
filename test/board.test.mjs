@@ -144,3 +144,54 @@ test('未知 strategy 退回默认，不抛（工具参数是模型填的，容�
   // 旧名在 board 层就归一化（frugal → compact）
   assert.equal(boardOptions({ input: 'a.mp4', strategy: 'frugal' }, { kind: 'board' }).strategy, 'compact');
 });
+
+/**
+ * `quality` 是工具契约里写死的参数（low/medium/high = 360/720/1080），
+ * 但 0.8.4 之前**只有 `scanHeight` 被真正读** —— 模型按文档传 `quality:"high"`，
+ * 下载高度一点没变，清单里也一个字不提。这条把映射钉住，顺便钉住优先级。
+ */
+test('quality：按 kind 映射到下载高度，scanHeight 仍然优先', () => {
+  const board = (q) => boardOptions({ input: 'a.mp4', quality: q }, { kind: 'board' }).fetchOptions;
+  assert.equal(board('low').scanHeight, 360);
+  assert.equal(board('medium').scanHeight, 720);
+  assert.equal(board('high').scanHeight, 1080);
+  // 不传时仍按画布算（默认 720），别被映射表顺手改掉
+  assert.equal(board(undefined).scanHeight, 720);
+  // 精确值 > 档位名
+  assert.equal(boardOptions({ input: 'a.mp4', quality: 'low', scanHeight: 900 },
+    { kind: 'board' }).fetchOptions.scanHeight, 900);
+
+  // zoom 的档位是"特写高度"：两个高度一起跟着走（文档写的就是 480/720/1080）
+  const zoom = (q) => boardOptions({ input: 'a.mp4', quality: q }, { kind: 'zoom' }).fetchOptions;
+  assert.equal(zoom('low').scanHeight, 480);
+  assert.equal(zoom('low').zoomHeight, 480);
+  assert.equal(zoom('high').zoomHeight, 1080);
+  assert.equal(zoom(undefined).zoomHeight, 1080, '不传还是原来的 1080');
+  // 非法值不炸，也不偷偷降级（和未知 strategy 一个口径）
+  assert.equal(board('ultra').scanHeight, 720);
+});
+
+/**
+ * 配置里写错算法名时，`readSceneConfig` 会生成一句 note —— 以前 board 只往下传归一后的
+ * `mode`，这句 note 被丢掉，用户看到的就是"改了个名字，什么都没发生"。
+ */
+test('sceneDetector 认不出：note 要透传给 pipeline（否则静默降级）', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'dsh-board-scene-'));
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'video.json'), JSON.stringify({ sceneDetector: 'canny' }));
+
+  const prev = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    const o = boardOptions({ input: 'a.mp4' }, { kind: 'board' });
+    assert.match(o.sceneNote, /canny/, '要写明用户写的那个名字');
+    assert.match(o.sceneNote, /lnn/, '也要写明这次实际用的算法');
+    assert.equal(o.sceneDetector, 'liquid', '内部名仍是 liquid（lnn 只是入口别名）');
+  } finally {
+    if (prev === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prev;
+  }
+});

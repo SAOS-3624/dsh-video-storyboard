@@ -33,7 +33,8 @@ import { tagCuts } from './flash.js';
 import { rememberSegments } from './locate.js';
 import { isOwned, keepAlive, scheduleStop } from './asr-lifecycle.js';
 import {
-  AUTO_CANDIDATES, AUTO_STRATEGY, BIN_COST, DEFAULT_STRATEGY, MARK_BOOST, READABILITY_ORDER, STRATEGIES,
+  AUTO_CANDIDATES, AUTO_STRATEGY, BIN_COST, DEFAULT_BIN_COST, DEFAULT_STRATEGY, MARK_BOOST,
+  READABILITY_ORDER, STRATEGIES,
   applyMarkBoost, applyStrategy, applyTierMap, autoSheetCap, shouldForceSheetCap,
   fitCanvas, pickAutoStrategy, resolveStrategy,
   framesFromBounds, integralMarks, levelAt, levelCurve, readabilityOf, tierHistogram, thresholdsFor,
@@ -55,7 +56,7 @@ import { correctByOnScreenSubs } from './ocr-subs.js';
 import { resolveHwaccel } from './hwaccel.js';
 import {
   DEFAULT_SCENE_DETECTOR, liquidDecision, normalizeSceneDetector, openFrameTap,
-  sceneAlgorithmLabel, shadowLogPath, shadowPass,
+  SCENE_DETECTORS, sceneAlgorithmLabel, shadowLogPath, shadowPass,
 } from './shadow.js';
 
 export const PICK_MODES = ['sharp', 'mid', 'thumb'];// 只有两种：时间码不烧进画面 —— 它占像素、压缩后先糊，而清单里已经有 0.01 秒精度的时间。
@@ -204,6 +205,14 @@ export async function runStoryboard(opts) {
      * 并在清单里写明 `requested/applied/note`。见 `shadow.js` 的 `liquidDecision`。
      */
     sceneDetector = DEFAULT_SCENE_DETECTOR,
+    /**
+     * 配置层读到的提示（`readSceneConfig().note`）。
+     *
+     * 典型场景：`~/.dsh/video.json` 里写了 `"sceneDetector": "canny"` —— `readSceneConfig`
+     * 认不出这个名字，**按默认算法跑**并生成一句说明；以前 board 只传了归一后的 `mode`，
+     * 这句说明被丢掉，用户看到的就是"写错了算法名，什么都不发生"。
+     */
+    sceneNote: configSceneNote = null,
     /** 模型路径。空 = 用**内置模型**（`shadow.js:BUNDLED_MODEL`）；填了才覆盖。 */
     liquidModel = null,
     /** shadow 的降采样步长。>1 只能看分歧率（`s_adj` 会抬高、`theta` 不成立）。 */
@@ -521,9 +530,19 @@ export async function runStoryboard(opts) {
    * `wantedScene` / `sceneMode` 在上面（帧出口之前）就算好了，这里不再重算。
    */
   let sceneApplied = 'hsv';
-  let sceneNote = sceneMode === 'hsv' && wantedScene && wantedScene !== 'hsv'
-    ? `sceneDetector 不认识：${wantedScene}；这次按 hsv 跑`
-    : null;
+  /**
+   * 清单里的"为什么最后是这个算法"。三个来源，按优先级：
+   *   ① 配置里写了认不出的名字（`readSceneConfig` 已经生成了说明，board 透传过来）；
+   *   ② 调用方直接传了认不出的 `sceneDetector`（绕过 board 时才会走到）；
+   *   ③ 后面模型接管/降级时各自追加（`sceneNote = sceneNote ?? ...`）。
+   *
+   * 以前 ② 的条件写的是 `sceneMode === 'hsv'`，而默认算法已经改成 lnn —— 那条分支**永远
+   * 不成立**，等于"写错名字"在所有入口都是静默的。句子的主语也改成实际生效的算法。
+   */
+  let sceneNote = configSceneNote
+    ?? (wantedScene && !SCENE_DETECTORS.includes(wantedScene)
+      ? `sceneDetector 不认识：${wantedScene}；这次按 ${sceneAlgorithmLabel(sceneMode)} 跑`
+      : null);
   let shadowInfo = null;
   let scenePred = null;
   if (sceneMode !== 'hsv') {
@@ -686,7 +705,7 @@ export async function runStoryboard(opts) {
   // PACK / activeStrategy 是**可变的**：auto 要拿同一批帧把三个候选各排一次再挑，
   // 所以 build() 读的是当前生效的那一对，而不是闭包里钉死的一个。改完这里必须把
   // activeStrategy/PACK 还原成最终选中的那个，后面 trimTail / fillGaps 还在用。
-  const packFor = (name) => ({ binCost: BIN_COST[name] ?? 1.02, fillRows: true });
+  const packFor = (name) => ({ binCost: BIN_COST[name] ?? DEFAULT_BIN_COST, fillRows: true });
   let activeStrategy = strategy;
   let PACK = packFor(activeStrategy);
   // 低于 minFrames 就把最长的段反复二等分（zoom / 陪看用）
@@ -1195,7 +1214,7 @@ export async function runStoryboard(opts) {
     // 画面自带黑边（竖屏素材塞进横屏容器最常见）：清单要说明画布比例是照着**内容**算的。
     // 只在真裁了东西时才报 —— 没有黑边也写一行 "trimmed 1280x720 → 1280x720"，
     // 模型会以为这次做过什么处理。
-    ...(contentBox && (padX > 0.005 || padY > 0.005) ? {
+    ...(contentBox && (padX > SIGNIFICANT_PAD || padY > SIGNIFICANT_PAD) ? {
       trimmed: {
         from: `${info.width}x${info.height}`,
         to: `${contentBox.w}x${contentBox.h}`,

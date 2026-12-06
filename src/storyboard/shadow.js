@@ -42,7 +42,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { DIM, FEATURES, FEATURE_VERSION, createFeatures } from './features.js';
-import { SCAN_H, SCAN_W, frameToHsv, mcRatioScore, scorePair } from './scan.js';
+import { SCAN_H, SCAN_W, frameDecodeArgs, frameToHsv, mcRatioScore, scorePair } from './scan.js';
 import { DEFAULT_FFMPEG } from './probe.js';
 import { decodeCuts, forward, pickTheta } from './cfc.js';
 import { cacheDir } from './cache.js';
@@ -473,16 +473,10 @@ async function collectMatrix({
   const hsv = new Float32Array(n * 3);
 
   await new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath, [
-      '-hide_banner', '-v', 'error', '-nostdin',
-      ...(start > 0 ? ['-ss', String(start)] : []),
-      ...(Number.isFinite(end) ? ['-t', String(Math.max(0.1, end - start))] : []),
-      // 硬件解码必须在 -i 之前（与 scanShots 同一条规矩，见 hwaccel.js）
-      ...(hwaccel ? ['-hwaccel', hwaccel] : []),
-      '-skip_loop_filter', 'all',
-      '-i', input, '-an', '-sn',
-      '-vf', `scale=${SCAN_W}:${SCAN_H}:flags=area,format=rgb24`, '-f', 'rawvideo', '-',
-    ], { stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
+    // 与扫描共用同一份解码参数（frameDecodeArgs）：模型看到的必须就是扫描看到的那批像素
+    const child = spawn(ffmpegPath,
+      frameDecodeArgs({ input, start, end, width: SCAN_W, height: SCAN_H, hwaccel }),
+      { stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
 
     let pending = Buffer.alloc(0);
     let seen = 0;

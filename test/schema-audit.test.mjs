@@ -21,7 +21,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  helpToolSpec, locateToolSpec, probeToolSpec, storyboardToolSpec, zoomToolSpec,
+  danmakuToolSpec, helpToolSpec, indexToolSpec, locateToolSpec, probeToolSpec,
+  storyboardToolSpec, subtitlesToolSpec, zoomToolSpec,
 } from '../src/tool-spec.js';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -44,6 +45,10 @@ const HANDLER_MODULES = {
   video_probe: ['tools/probe.js'],
   video_locate: ['tools/locate.js'],
   video_help: ['tools/help.js'],
+  // 这三个工具 0.8.0 之后加的，一直没进审计 —— `times` 那个"声明缺失"就是从这里漏出去的
+  video_subtitles: ['tools/subtitles.js'],
+  video_index: ['tools/video-index.js'],
+  video_danmaku: ['tools/video-danmaku.js'],
 };
 
 /**
@@ -78,6 +83,9 @@ const SPECS = {
   video_probe: probeToolSpec,
   video_locate: locateToolSpec,
   video_help: helpToolSpec,
+  video_subtitles: subtitlesToolSpec,
+  video_index: indexToolSpec,
+  video_danmaku: danmakuToolSpec,
 };
 
 test('schema 审计：每个工具 handler 读的 args 都在它的 schema 里', () => {

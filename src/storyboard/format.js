@@ -742,22 +742,6 @@ export function formatManifest(result, {
     lines.push(`${result.sheets.length} sheets = that many separate windows, not one strip — each `
       + 'header is that sheet\'s own range + index. Read the numbers on the image before stitching.');
   }
-  // **要了多少、出了多少、为什么少**：旧版只写一个数，模型以为 16 格都看到了。
-  // 少给通常不是 bug（窗口里只有 8 个镜头，再多就是重复帧），但必须说出来并给改法。
-  {
-    const askedTotal = result.plan?.requested?.cells ?? null;
-    if (askedTotal !== null && producedCells < askedTotal) {
-      const shots = result.plan?.inputs?.cuts !== undefined
-        ? Number(result.plan.inputs.cuts) + 1 : null;
-      const gap = Number(result.plan?.minGap);
-      const gapNote = Number.isFinite(gap) && gap >= 1
-        ? ` and minGap ${gap}s forbids re-sampling one shot` : '';
-      lines.push(`cells: asked ${askedTotal}, produced ${producedCells}` +
-        (shots ? ` — the window has ~${shots} distinct shots` : '') + gapNote +
-        '. Extra cells would be repeats of the same shot. Ask for fewer cells, ' +
-        'widen the window (more shots), or lower minGap to 0.4-0.6 if the shots are long.');
-    }
-  }
   // 格子小到看不清时**主动说**，并给三条可执行的改法（旧版对"看不清"完全沉默）
   const advice = readabilityAdvice(result.plan);
   if (advice) lines.push(advice);

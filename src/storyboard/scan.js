@@ -746,6 +746,42 @@ export function scanSummary(scores) {
 }
 
 /**
+ * 解码参数 —— **扫描和模型那一遍必须逐字一致**。
+ *
+ * `shadow.js` 里的注释写过："spawn 参数必须与 scan.js:scanShots 逐字一致……换一个参数，
+ * 模型看到的就是另一批像素，分歧率会莫名其妙地偏"。但那句话只能靠人去核对。
+ * 抽成函数之后，"一致"变成结构约束：改这边就是改那边。
+ *
+ * 只覆盖"进 rawvideo 之前"的部分；`frames.js` 的取帧另有 crop/scale 逻辑，不走这儿。
+ *
+ * @param {{input:string, start?:number, end?:number, width:number, height:number,
+ *          hwaccel?:string|null}} o
+ * @returns {string[]} 可直接展开进 argv 的参数
+ */
+export function frameDecodeArgs({ input, start = 0, end, width, height, hwaccel = null }) {
+  return [
+    '-hide_banner', '-v', 'error', '-nostdin',
+    ...(start > 0 ? ['-ss', String(start)] : []),
+    ...(Number.isFinite(end) ? ['-t', String(Math.max(0.1, end - start))] : []),
+    // **硬件解码必须放在 -i 之前**，且只用顺序解码的场景（见 hwaccel.js 的取舍）。
+    // cuda 会把帧留在显存里，下面的 scale 滤镜由 ffmpeg 自动插 hwdownload —— 实测
+    // 显式写 `hwdownload,format=nv12` 反而会因为 AV1 的 yuv420p 对不上而报
+    // "Impossible to convert between the formats"。
+    ...(hwaccel ? ['-hwaccel', hwaccel] : []),
+    // **关掉 h264/hevc 的去块滤波**：扫描只要 64×36 的缩略帧，deblocking 的细节
+    // 缩到 1/30 之后完全看不见，却占掉约 17% 的解码时间（实测 3936ms → 3268ms）。
+    // 对其它编码器是无害的空操作。
+    '-skip_loop_filter', 'all',
+    '-i', input, '-an', '-sn',
+    // **flags=area**：1080p → 64×36 用默认 bicubic 缩放要 2.9s（6639ms vs 3727ms），
+    // 占整个扫描近一半。area 是盒式平均，缩这么狠时低频行为与 bicubic 几乎一致，
+    // 实测判定结果与 bicubic 相同（伪切点 6 类全 0、召回不变）。
+    // （别用 neighbor：点采样会引入大量别名噪声，分数会抖。）
+    '-vf', `scale=${width}:${height}:flags=area,format=rgb24`, '-f', 'rawvideo', '-',
+  ];
+}
+
+/**
  * 扫描整条视频，返回切点与逐帧分数。
  * @param {{input:string, fps:number, ffmpegPath?:string, width?:number, height?:number,
  *          threshold?:number|'auto', minGap?:number, signal?:AbortSignal, onProgress?:Function,
@@ -807,24 +843,7 @@ export function scanShots(opts) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       ffmpegPath,
-      ['-hide_banner', '-v', 'error', '-nostdin',
-        ...(start > 0 ? ['-ss', String(start)] : []),
-        ...(end !== undefined ? ['-t', String(Math.max(0.1, end - start))] : []),
-        // **硬件解码必须放在 -i 之前**，且只用顺序解码的场景（见 hwaccel.js 的取舍）。
-        // cuda 会把帧留在显存里，下面的 scale 滤镜由 ffmpeg 自动插 hwdownload —— 实测
-        // 显式写 `hwdownload,format=nv12` 反而会因为 AV1 的 yuv420p 对不上而报
-        // "Impossible to convert between the formats"。
-        ...(hwaccel ? ['-hwaccel', hwaccel] : []),
-        // **关掉 h264/hevc 的去块滤波**：扫描只要 64×36 的缩略帧，deblocking 的细节
-        // 缩到 1/30 之后完全看不见，却占掉约 17% 的解码时间（实测 3936ms → 3268ms）。
-        // 对其它编码器是无害的空操作。
-        '-skip_loop_filter', 'all',
-        '-i', input, '-an', '-sn',
-        // **flags=area**：1080p → 64×36 用默认 bicubic 缩放要 2.9s（6639ms vs 3727ms），
-        // 占整个扫描近一半。area 是盒式平均，缩这么狠时低频行为与 bicubic 几乎一致，
-        // 实测判定结果与 bicubic 相同（伪切点 6 类全 0、召回不变）。
-        // （别用 neighbor：点采样会引入大量别名噪声，分数会抖。）
-        '-vf', `scale=${width}:${height}:flags=area,format=rgb24`, '-f', 'rawvideo', '-'],
+      frameDecodeArgs({ input, start, end, width, height, hwaccel }),
       { stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true },
     );
 

@@ -27,6 +27,9 @@
  * 真正跟比例有关的是**画布尺寸**（计费网格怎么落），那在 `tiers.fitCanvas` 里。
  */
 
+import { DEFAULT_BIN_COST } from './tiers.js';
+
+
 /** 允许"升"的档位（1 和 1/2 一律不许升：它们已经是"满格"了）。 */
 export const DEFAULT_GROW = Object.freeze([3, 4, 5, 6, 7, 8]);
 /** 高度网格精度：容器宽度分成多少份。840 = lcm(1..8)，让所有档位都是整数。 */
@@ -188,9 +191,10 @@ export function precompute(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH
 /**
  * 精确 DP：给定档位序列，求占用率最高的按行排布。
  *
- * 目标函数是 `Σ面积 − 箱数 × 每箱面积 × 1.02`。
- * 那个 1.02 是**箱子本身的代价**：多一张图就多付一份图像的钱（按像素算，见 tiers.imageTokens）。
- * 这个数仍是按旧口径（384/张）调出来的，按像素定价重估属于下一步（方案 P3），先别动。
+ * 目标函数是 `Σ面积 − 箱数 × 每箱面积 × binCost`。
+ * 那个 binCost 是**箱子本身的代价**：多一张图就多付一份图像的钱（按像素算，见 tiers.imageTokens）。
+ * 取值表在 `tiers.BIN_COST`（按策略不同），不传时用 `DEFAULT_BIN_COST` = `standard` 那一档。
+ * 这套数仍按旧口径（384/张）调出来，按像素定价重估属于下一步（方案 P3），先别动。
  * 所以两套排布占用率相同时必须选箱数少的。没有它的时候
  * `[1,1]` 会被排成"两张各 100%"，而正确解是"一张里并排两个 1/2"。
  *
@@ -199,7 +203,7 @@ export function precompute(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH
  *          x/y/w/h 是归一化坐标（0..1，y 相对本张），t=档位，f=实际缩放系数
  */
 export function solve(tiers, {
-  grow = DEFAULT_GROW, mu = 1, stretch = DEFAULT_STRETCH, binCost = 1.02, fillRows = true,
+  grow = DEFAULT_GROW, mu = 1, stretch = DEFAULT_STRETCH, binCost = DEFAULT_BIN_COST, fillRows = true,
   crop = DEFAULT_CROP,
 } = {}) {
   const n = tiers.length;

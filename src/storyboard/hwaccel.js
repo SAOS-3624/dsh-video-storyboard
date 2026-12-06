@@ -27,7 +27,7 @@ const run = promisify(execFile);
 /** 探测顺序：NVDEC 优先（AV1/HEVC 支持最全、实测最快），D3D11VA 兜底（Intel/AMD） */
 export const HWACCELS = ['cuda', 'd3d11va'];
 
-/** 进程内缓存：key 是 `ffmpegPath|input|mtime`。同一部片子反复扫描不要重复探测。 */
+/** 进程内缓存：key 是 `ffmpegPath|input`。同一部片子反复扫描不要重复探测（进程内同一路径视为同一文件）。 */
 const probeCache = new Map();
 
 function explicitChoice(env) {
@@ -64,6 +64,11 @@ export async function resolveHwaccel({ ffmpegPath, input, env = process.env, tim
         '-hide_banner', '-v', 'error', '-nostdin',
         '-hwaccel', hw, '-i', input, '-frames:v', '5', '-an', '-sn', '-f', 'null', '-',
       ], { timeout: timeoutMs, maxBuffer: 4 << 20 });
+      // stderr 不是字符串 ⇒ 这个环境的 promisify 把 execFile 的 stderr 丢了
+      // （probe.js 头注释记的宿主实测）。hwaccel 的判断**全靠这段文本**，
+      // 丢了就只能按"看起来成功"放行 —— 而猜错的代价是"扫描直接死"，不是慢。
+      // 所以这里宁可退回软解：拿不到证据就不开硬件。
+      if (typeof stderr !== 'string') continue;
       if (!/Failed|doesn't support|not supported|No device/i.test(stderr)) {
         probeCache.set(key, hw);
         return hw;
