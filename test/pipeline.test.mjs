@@ -810,3 +810,60 @@ test('e2e: precomputed 的切点不许被模型接管（默认 lnn 也不行）'
   assert.equal(r.sceneDetector.applied, 'hsv', '没接管就不该声称接管了');
   assert.match(r.sceneDetector.note, /precomputed/, '要写明为什么没跑模型');
 });
+
+/* ---------------------------------------------------------------- 高清取帧的裁剪框（回归） */
+
+/**
+ * `video_zoom` 把**扫描副本坐标系**的 contentBox 拼进高清流的滤镜，等于只取左上角一块再放大。
+ * 这条用例走 `runStoryboard` 的真实取帧路径：高清源里埋一个扫描副本没有的标记，
+ * 只有真的用了高清流、且没被扫描框裁掉，标记才会出现在成图里。
+ *
+ * ⚠️ 在修复前这条会红 —— 它是先落地的失败用例。
+ */
+
+/** 白底 + 左上红块 +（可选）右下品红标记：用来区分"内容还在"和"高清独有" */
+async function makeFullVideo(file, [w, h], withMarker, secs = 2) {
+  const filters = [
+    `drawbox=x=${Math.round(w * 0.05)}:y=${Math.round(h * 0.05)}:w=${Math.round(w * 0.05)}:h=${Math.round(h * 0.05)}:color=red@1:t=fill`,
+  ];
+  if (withMarker) {
+    filters.push(`drawbox=x=${w - Math.round(w * 0.05)}:y=${h - Math.round(h * 0.05)}:w=${Math.round(w * 0.04)}:h=${Math.round(h * 0.04)}:color=magenta@1:t=fill`);
+  }
+  await run(DEFAULT_FFMPEG, [
+    '-hide_banner', '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `color=c=white:s=${w}x${h}:r=10:d=${secs}`,
+    '-vf', filters.join(','), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', file,
+  ]);
+  return file;
+}
+
+function countColor(sheet, pred) {
+  const { buffer, width, height } = sheet;
+  let n = 0;
+  for (let i = 0; i < width * height * 3; i += 3) {
+    if (pred(buffer[i], buffer[i + 1], buffer[i + 2])) n += 1;
+  }
+  return n;
+}
+
+const isMagenta = (r, g, b) => r > 140 && g < 110 && b > 140;
+const isRed = (r, g, b) => r > 140 && g < 110 && b < 110;
+
+test('e2e: 全画幅扫描 + 高清直链 → 高清独有标记必须出现在成图里', async (t) => {
+  if (!hasFfmpeg) return t.skip('ffmpeg not on PATH');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pipe-hd-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const scan = await makeFullVideo(join(dir, 'scan.mp4'), [640, 360], false);
+  const hd = await makeFullVideo(join(dir, 'hd.mp4'), [1920, 1080], true);
+
+  const r = await runStoryboard({
+    input: scan, frameSource: { uri: hd, http: null },
+    transcript: 'off', audioStrip: false, encode: false, cache: false,
+    maxFrames: 2, burn: 'none',
+  });
+  const sheet = r.sheets[0];
+  assert.equal(sheet.buffer.length, sheet.width * sheet.height * 3);
+  assert.ok(countColor(sheet, isMagenta) > 0,
+    '右下品红标记只在 1080p 流里；它出现 = 真的取了高清帧且没被扫描框裁掉');
+  assert.ok(countColor(sheet, isRed) > 0, '左上红块也得在');
+});
