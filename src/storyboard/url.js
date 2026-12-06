@@ -61,28 +61,40 @@ function v4IsPrivate(ip) {
   return V4_BLOCKS.some(([base, bits]) => (n >>> (32 - bits)) === (base >>> (32 - bits)));
 }
 
-/** 把 `::ffff:7f00:1` 这类展开成 8 个 16 位组；带点分尾（`::ffff:127.0.0.1`）也吃。 */
+/**
+ * 把 `::ffff:7f00:1` 这类展开成 8 个 16 位组；带点分尾（`::ffff:127.0.0.1`）也吃。
+ *
+ * ⚠️ 点分尾永远落在**最后两组**。`[::ffff:127.0.0.1]` 走 URL 会被 WHATWG 归一成
+ * `[::ffff:7f00:1]`，所以走链接这条路不暴露这个顺序问题；但 `dns.lookup()` 回来的
+ * AAAA 原文就是带点的（`family:6, address:'::ffff:127.0.0.1'`），那是**解析层**
+ * —— 恰是这层要拦的地方，所以顺序必须对。
+ */
 function expandV6(raw) {
-  let ip = raw.replace(/^\[|\]$/g, '');
+  let ip = String(raw).replace(/^\[|\]$/g, '');
   const tail = ip.match(/(\d+\.\d+\.\d+\.\d+)$/);
   let tailGroups = [];
   if (tail) {
     const oct = tail[1].split('.').map(Number);
+    if (!oct.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return null;
     tailGroups = [(oct[0] << 8) | oct[1], (oct[2] << 8) | oct[3]];
-    ip = ip.slice(0, -tail[1].length).replace(/:$/, '::');
+    // 去掉点分那一段后只剩一个尾随冒号，它属于 `::`，不是分隔符
+    ip = ip.slice(0, -tail[1].length).replace(/:$/, '');
   }
-  const [head, rest] = ip.split('::');
-  const left = head ? head.split(':').filter(Boolean).map((g) => parseInt(g, 16)) : [];
-  const right = rest === undefined
-    ? []
-    : rest.split(':').filter(Boolean).map((g) => parseInt(g, 16));
-  const groups = [...left, ...tailGroups, ...right];
-  if (rest !== undefined) {
-    const fill = 8 - groups.length;
-    if (fill < 0) return null;
-    return [...left, ...Array(fill).fill(0), ...tailGroups, ...right];
+  const parts = ip.split('::');
+  if (parts.length > 2) return null; // 两个以上 `::` 是非法写法
+  const [head, rest] = parts;
+  const toGroups = (s) => s.split(':').filter(Boolean)
+    .map((g) => (/^[0-9a-f]{1,4}$/i.test(g) ? parseInt(g, 16) : NaN));
+  const left = head ? toGroups(head) : [];
+  const right = rest === undefined ? [] : toGroups(rest);
+  if ([...left, ...right].some((n) => Number.isNaN(n))) return null;
+  if (rest === undefined) {
+    // 没有 `::`：组数必须正好凑满 8（点分尾算两组）
+    return left.length + tailGroups.length === 8 ? [...left, ...tailGroups] : null;
   }
-  return groups.length === 8 ? groups : null;
+  const fill = 8 - left.length - right.length - tailGroups.length;
+  if (fill < 0) return null;
+  return [...left, ...Array(fill).fill(0), ...right, ...tailGroups];
 }
 
 /**
@@ -101,6 +113,13 @@ function v6IsPrivate(raw) {
     // ::ffff:a.b.c.d（映射）与 ::a.b.c.d（兼容）
     const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
     return v4IsPrivate(v4);
+  }
+  // 64:ff9b::/96（NAT64）与 2002::/16（6to4）：地址里嵌着一段 v4，内嵌的 v4 是内网就一起拒
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
+    return v4IsPrivate(`${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`);
+  }
+  if (g[0] === 0x2002) {
+    return v4IsPrivate(`${g[1] >> 8}.${g[1] & 0xff}.${g[2] >> 8}.${g[2] & 0xff}`);
   }
   return false;
 }

@@ -63,6 +63,37 @@ export function parseBvid(raw, toolName = 'video_index') {
 }
 
 /**
+ * 尾部多出来的时间点最多容忍几个。再多就不是"多给了一个"，而是接口语义变了 —— 不能猜。
+ */
+export const MAX_TAIL_TRIM = 3;
+
+/**
+ * `index` 比格子多时**只截尾**（issue #101）。
+ *
+ * B 站的 `x/player/videoshot` 对部分片子给的 `index` 是 `格数 + 1`：`BV1kS8H6VERt` 是
+ * `10×10×1 = 100` 格而 `index` 有 101 个，多出来的那个在**尾部**（944s），没有对应画面。
+ * 报告人拿已知时刻的画面逐格比对过：`格 k ↔ index[k]`（第 90 格差 1.56，89/91 都差 60+），
+ * 而头部那两个 `0` 是**两张不同的画面**（第 0 格与第 1 格平均像素差 71.29）。
+ *
+ * 所以：**只截尾，不动头部**。截头会让整张地图错位一格，比报错更糟。
+ *
+ * 为什么还要设上限：多一个、两个是老接口的零星怪癖；多十几个更可能是 `img_x_len` 之类
+ * 换语义了（比如以后一格变小、一张图装更多格）。那种情况宁可继续报错，也不猜着截。
+ *
+ * @param {number[]} index
+ * @param {number} capacity 格子总数（`cols × rows × 张数`）
+ * @returns {{index:number[], trimmed:number}}  `trimmed` = 截掉几个（0 表示没动）
+ */
+export function trimIndexToGrid(index, capacity) {
+  const list = Array.isArray(index) ? index : [];
+  const cap = Number(capacity);
+  if (!(cap > 0) || list.length <= cap) return { index: list, trimmed: 0 };
+  const extra = list.length - cap;
+  if (extra > MAX_TAIL_TRIM) return { index: list, trimmed: 0 };
+  return { index: list.slice(0, cap), trimmed: extra };
+}
+
+/**
  * 校验 `index` 的形状（纯函数，好测）。
  *
  * 规则见文件头第 1 条：**不是等号**。`sheets × cols × rows` 是"最多能装多少格"，
@@ -154,6 +185,7 @@ async function fetchPart({ bvid, part, maxGapSec = 10, fetchImpl, log = () => {}
   const { cid } = part;
   let shot = null;
   let shape = null;
+  let trimmedTail = 0;
   let lastReason = 'not fetched';
   for (let attempt = 0; attempt <= RETRIES; attempt += 1) {
     if (attempt > 0) {
@@ -165,6 +197,13 @@ async function fetchPart({ bvid, part, maxGapSec = 10, fetchImpl, log = () => {}
       `${API}/x/player/videoshot?bvid=${bvid}&cid=${cid}&index=1`);
     const data = raw?.data ?? {};
     const sheets = Array.isArray(data.image) ? data.image.length : 0;
+    // #101：有的片子 `index` 比格子多给一个（尾部那个没有对应画面）—— 只截尾，不动头部
+    const capacity = Number(data.img_x_len) * Number(data.img_y_len) * sheets;
+    const trimmed = trimIndexToGrid(Array.isArray(data.index) ? data.index : [], capacity);
+    if (trimmed.trimmed) {
+      data.index = trimmed.index;
+      trimmedTail = trimmed.trimmed;
+    }
     const index = Array.isArray(data.index) ? data.index : [];
     shape = checkShape({
       index, imgXLen: data.img_x_len, imgYLen: data.img_y_len, sheets,
@@ -204,6 +243,10 @@ async function fetchPart({ bvid, part, maxGapSec = 10, fetchImpl, log = () => {}
   }
   if (cellW < 320) {
     warnings.push(`一格只有 ${cellW}×${cellH}，是偏小的老稿件：连定位都勉强，别拿它读字。`);
+  }
+  if (trimmedTail > 0) {
+    warnings.push(`接口给的 index 比格子多 ${trimmedTail} 个，已按 #101 截尾：多出来的在**末尾**，`
+      + '没有对应画面；头部那两个 0 秒是真格子（两张不同画面），没动。');
   }
   return { part, index, gap, sheets, shape, warnings };
 }
@@ -273,7 +316,7 @@ export function formatIndex(idx) {
       + `（cid ${part.cid}，${part.duration ?? '?'}s）`);
     lines.push(`雪碧图 ${sheets.length} 张 × ${first.cols}×${first.rows} 格 = 最多 ${shape.expected} 格；`
       + `一格 ${first.cellWidth}×${first.cellHeight}，实际有 ${shape.actual} 个时间点`
-      + `（从第 ${shape.actual + 1} 格起是空的）。`);
+      + (shape.actual < shape.expected ? `（从第 ${shape.actual + 1} 格起是空的）。` : '（格子刚好填满）。'));
     lines.push(`采样：典型 ${gap.median ?? '?'}s 一帧，平均 ${gap.avg !== null ? gap.avg.toFixed(1) : '?'}s，`
       + `最坏 ${gap.worst ?? '?'}s（阈值 ${idx.maxGapSec}s）。`);
     lines.push('秒数表（**第 k 个数 = 第 k 格，从 0 起，行优先**；头两格都是 0 秒但画面不同，'

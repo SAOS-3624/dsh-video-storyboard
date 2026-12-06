@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { assertFetchableUrl, assertFetchableUrlResolved, isHttpUrl, normalizeUrl } from '../src/storyboard/url.js';
+import { assertFetchableUrl, assertFetchableUrlResolved, isHttpUrl, isPrivateAddress, normalizeUrl } from '../src/storyboard/url.js';
 import { discoverYtdlp, explainYtdlpError, formatSelector, loadVideoConfig, resolveAuth, summariseInfo, unwrapSingle } from '../src/storyboard/ytdlp.js';
 import { audioEvidence, fetchMedia } from '../src/storyboard/fetch.js';
 import { freeBytes, mediaDir, mediaKey, mediaMaxBytes, pruneMedia } from '../src/storyboard/media-store.js';
@@ -69,6 +69,40 @@ test('assertFetchableUrlResolved: 域名解析到内网也要拒（字面量看�
   const brokenLookup = async () => { throw Object.assign(new Error('nope'), { code: 'ENOTFOUND' }); };
   assert.equal(await assertFetchableUrlResolved('http://gone.example.com/a', { lookup: brokenLookup }),
     'http://gone.example.com/a');
+});
+
+/**
+ * `dns.lookup` 回来的 AAAA 原文是**带点**的（`::ffff:127.0.0.1`），不是 WHATWG 归一后的
+ * `::ffff:7f00:1`。展开 `::` 时点分尾必须落在**最后两组** —— 放前面就解析成
+ * `0:0:0:0:0:7f00:1:ffff`，映射判据（`g[5]===0xffff`）认不出，回环从**解析层**漏过去。
+ */
+test('assertFetchableUrlResolved: 解析层点到点分的 IPv4 映射要拒（AAAA 原文来自 dns.lookup）', async () => {
+  for (const address of ['::ffff:127.0.0.1', '::ffff:169.254.169.254', '::ffff:10.0.0.1']) {
+    const lookup = async () => [{ address, family: 6 }];
+    await assert.rejects(
+      () => assertFetchableUrlResolved('http://innocent.example.com/a', { lookup }),
+      /resolves to a private host/,
+      address,
+    );
+  }
+  // 同一段映射地址的公网版本不能误伤
+  const lookup = async () => [{ address: '::ffff:93.184.216.34', family: 6 }];
+  assert.equal(await assertFetchableUrlResolved('http://ok.example.com/a', { lookup }),
+    'http://ok.example.com/a');
+});
+
+test('isPrivateAddress: NAT64 / 6to4 里嵌的内网 v4 也算内网', () => {
+  // 64:ff9b::/96、2002::/16 只在内嵌 v4 是内网时拒，避免误伤正常公网 v6
+  for (const bad of ['64:ff9b::7f00:1', '64:ff9b::a9fe:a9fe', '2002:7f00:1::1', '2002:a00:1::1']) {
+    assert.equal(isPrivateAddress(bad), true, bad);
+  }
+  for (const good of ['64:ff9b::5db8:d822', '2002:5db8:d822::1', '2606:4700:4700::1111']) {
+    assert.equal(isPrivateAddress(good), false, good);
+  }
+  // 非法写法不猜：返回 false，交给上游按"不是 IP"处理
+  for (const junk of ['::ffff:999.0.0.1', '1:2:3::4::5', 'gggg::1']) {
+    assert.equal(isPrivateAddress(junk), false, junk);
+  }
 });
 
 test('normalizeUrl: 去掉站外跟踪参数，但保留分P', () => {

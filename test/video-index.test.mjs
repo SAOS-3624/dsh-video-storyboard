@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  checkShape, fetchSpriteIndex, formatIndex, gapStats, parseBvid,
+  checkShape, fetchSpriteIndex, formatIndex, gapStats, parseBvid, trimIndexToGrid,
 } from '../src/storyboard/sprite-index.js';
 
 // ---------------------------------------------------------------- 入口判别
@@ -63,8 +63,51 @@ test('checkShape：空 / 超格 / 少一整张都要拦，且说得出是哪一�
   assert.match(noGeom.reason, /geometry/);
 });
 
-// ---------------------------------------------------------------- 采样间隔
+// ---------------------------------------------------------------- 尾部多给一个（#101）
 
+/**
+ * #101 的实测：`BV1kS8H6VERt` 是 10×10×1 = 100 格，接口给了 101 个时间点，
+ * 多出来的在**尾部**（944s 没有对应画面）。头部两个 0 是真格子（第 0/1 格平均像素差 71.29）。
+ * 截尾能让这条片子可用；截头会让整张地图错位一格 —— 所以只能截尾。
+ */
+test('trimIndexToGrid：只截尾、不动头部，且只容忍零星多给', () => {
+  const body = Array.from({ length: 101 }, (_, i) => i);
+  const t = trimIndexToGrid(body, 100);
+  assert.equal(t.trimmed, 1);
+  assert.equal(t.index.length, 100);
+  assert.deepEqual(t.index.slice(0, 3), [0, 1, 2], '头部不能动');
+  assert.equal(t.index.at(-1), 99, '被截掉的是**最后一个**（第 101 个时间点）');
+
+  // 不多、刚好、或没有几何信息：一律原样返回
+  assert.equal(trimIndexToGrid(new Array(185).fill(0), 200).trimmed, 0);
+  assert.equal(trimIndexToGrid(new Array(100).fill(0), 100).trimmed, 0);
+  assert.equal(trimIndexToGrid([1, 2], 0).trimmed, 0);
+
+  // 多太多 ⇒ 不是"怪癖"而是接口语义变了，不猜（交给 checkShape 报错）
+  const many = trimIndexToGrid(new Array(140).fill(0), 100);
+  assert.equal(many.trimmed, 0, '多 40 个还照截，等于把整张图悄悄截短');
+  assert.equal(many.index.length, 140);
+});
+
+test('fetchSpriteIndex：index 比格子多一个时截尾可用（#101 的 BV1kS8H6VERt 形状）', async () => {
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('/pagelist')) return jsonRes({ code: 0, data: [{ cid: 41074626031, page: 1, part: '', duration: 900 }] });
+    if (u.includes('/videoshot')) return jsonRes(shot({ sheets: 1, cols: 10, rows: 10, count: 101 }));
+    return binRes(Buffer.from([1]));
+  };
+  const idx = await fetchSpriteIndex({ input: 'BV1kS8H6VERt', page: 1, fetchImpl });
+  const p = idx.parts[0];
+  assert.equal(p.index.length, 100);
+  assert.equal(p.shape.ok, true);
+  assert.equal(p.shape.actual, 100);
+  assert.match(p.warnings.join('\n'), /截尾/, '要写明"多给了几个、已截尾"，别静默');
+  // 表尾是第 100 个（下标 99 → 6*99 = 594s），不是被多给的那个 600s
+  assert.equal(p.index.at(-1), 594);
+  assert.match(formatIndex(idx), /格子刚好填满/, '填满时不能说"从第 101 格起是空的"');
+});
+
+// ---------------------------------------------------------------- 采样间隔
 test('gapStats：中位数是"典型间隔"，最坏要带位置（平均会被密集段骗）', () => {
   // 前段 6 秒一帧，后段 30 秒一帧：平均 ≈ 12，典型 = 6，最坏 = 30
   const index = [0, 6, 12, 18, 48, 78];
