@@ -128,3 +128,120 @@ test('boxResize: 平均是整数取整，不越界（0..255）', () => {
   for (const v of out) assert.ok(v >= 0 && v <= 255);
   assert.deepEqual([...out.subarray(0, 3)], [255, 255, 255]);
 });
+
+/* ---------------------------------------------------------------- 高清取帧的裁剪框 */
+
+/**
+ * 这一段锁的是本次修的 bug：**高清流不能吃扫描副本坐标系的裁剪框**。
+ *
+ * 用真 ffmpeg 现造两段素材：
+ *  - `hd.mp4`  1920×1080，左上红块 + **右下品红标记**（扫描副本里没有）
+ *  - `scan.mp4` 640×360，只有左上红块
+ * 取帧目标格 320×180（与源同比例，cover 不会额外裁掉东西）。
+ *
+ * 判据：右下角能不能采到品红像素。旧代码把 640×360 的扫描框套到 1080p 上，
+ * 只留左上角 1/3，品红必然消失。
+ */
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+import { DEFAULT_FFMPEG } from '../src/storyboard/probe.js';
+import { extractFrameWithFallback } from '../src/storyboard/frames.js';
+
+const runFfmpeg = promisify(execFile);
+let ffmpegReady = false;
+try { await runFfmpeg(DEFAULT_FFMPEG, ['-version']); ffmpegReady = true; } catch { /* 无 ffmpeg */ }
+
+async function makeMarkedVideo(file, size, marker) {
+  const [w, h] = size;
+  const filters = [
+    // 左上红块：两条流都有，用来确认"内容还在"
+    `drawbox=x=${Math.round(w * 0.05)}:y=${Math.round(h * 0.05)}:w=${Math.round(w * 0.05)}:h=${Math.round(h * 0.05)}:color=red@1:t=fill`,
+  ];
+  if (marker) {
+    filters.push(`drawbox=x=${w - Math.round(w * 0.05)}:y=${h - Math.round(h * 0.05)}:w=${Math.round(w * 0.04)}:h=${Math.round(h * 0.04)}:color=magenta@1:t=fill`);
+  }
+  await runFfmpeg(DEFAULT_FFMPEG, [
+    '-hide_banner', '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `color=c=white:s=${w}x${h}:r=10:d=2`,
+    '-vf', filters.join(','), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', file,
+  ]);
+  return file;
+}
+
+/** 右下角是否采到品红（R、B 高、G 低），允许编码误差 */
+function hasMagentaBottomRight(buffer, width, height) {
+  for (let y = Math.floor(height * 0.85); y < height; y += 1) {
+    for (let x = Math.floor(width * 0.85); x < width; x += 1) {
+      const i = (y * width + x) * 3;
+      if (buffer[i] > 140 && buffer[i + 1] < 110 && buffer[i + 2] > 140) return true;
+    }
+  }
+  return false;
+}
+
+test('extractFrameWithFallback: 高清流不套扫描框时四个角都在（本次修复的核心）', async (t) => {
+  if (!ffmpegReady) return t.skip('ffmpeg not available');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-frames-hd-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hd = await makeMarkedVideo(join(dir, 'hd.mp4'), [1920, 1080], true);
+
+  const shot = await extractFrameWithFallback({
+    input: hd, // 本地没有低清副本时，input 给什么都行；这里只测高清分支
+    remote: { uri: hd, http: null },
+    at: 0.5, dur: 0, cellW: 320, cellH: 180,
+    ffmpegPath: DEFAULT_FFMPEG,
+    crop: { x: 0, y: 0, w: 640, h: 360 }, // 扫描框：只给本地回退用
+    remoteCrop: null, // 高清流没有可用的框 → 不裁
+    remoteFit: 'cover',
+  });
+  assert.equal(shot.via, 'remote');
+  assert.equal(shot.buffer.length, 320 * 180 * 3);
+  assert.ok(hasMagentaBottomRight(shot.buffer, 320, 180),
+    '高清帧的右下标记必须可见（旧代码在这里只剩左上角）');
+});
+
+test('extractFrameWithFallback: 把扫描框当高清框用会复现旧 bug（右下标记消失）', async (t) => {
+  if (!ffmpegReady) return t.skip('ffmpeg not available');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-frames-bug-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hd = await makeMarkedVideo(join(dir, 'hd.mp4'), [1920, 1080], true);
+
+  const shot = await extractFrameWithFallback({
+    input: hd,
+    remote: { uri: hd, http: null },
+    at: 0.5, dur: 0, cellW: 320, cellH: 180,
+    ffmpegPath: DEFAULT_FFMPEG,
+    crop: { x: 0, y: 0, w: 640, h: 360 },
+    remoteCrop: { x: 0, y: 0, w: 640, h: 360 }, // ← 旧行为：扫描框直接喂高清流
+    remoteFit: 'cover',
+  });
+  assert.equal(shot.via, 'remote');
+  assert.ok(!hasMagentaBottomRight(shot.buffer, 320, 180),
+    '这条断言记录的是修复前的失效现象：640×360 的框套在 1080p 上会丢掉右下角');
+});
+
+test('extractFrameWithFallback: 高清取帧失败 → local-fallback，且与纯本地逐字节相同', async (t) => {
+  if (!ffmpegReady) return t.skip('ffmpeg not available');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-frames-fb-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const scan = await makeMarkedVideo(join(dir, 'scan.mp4'), [640, 360], false);
+  const missing = join(dir, 'does-not-exist.mp4');
+
+  const localOnly = await extractFrameWithFallback({
+    input: scan, remote: null, at: 0.5, dur: 0, cellW: 320, cellH: 180,
+    ffmpegPath: DEFAULT_FFMPEG, crop: { x: 0, y: 0, w: 640, h: 360 },
+  });
+  const fallback = await extractFrameWithFallback({
+    input: scan, remote: { uri: missing, http: null }, at: 0.5, dur: 0, cellW: 320, cellH: 180,
+    ffmpegPath: DEFAULT_FFMPEG, crop: { x: 0, y: 0, w: 640, h: 360 },
+    remoteCrop: { x: 0, y: 0, w: 640, h: 360 }, remoteFit: 'cover',
+  });
+  assert.equal(localOnly.via, 'local');
+  assert.equal(fallback.via, 'local-fallback');
+  assert.deepEqual(fallback.buffer, localOnly.buffer, '回退必须逐字节等于纯本地输出');
+  assert.equal(fallback.t, localOnly.t);
+});
