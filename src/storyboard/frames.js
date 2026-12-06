@@ -24,27 +24,42 @@ const runFile = promisify(execFile);
  * （每格 3 次解码）换不来可见收益；真需要时显式传 `pick:'sharp'`。
  *
  * 远程时把候选帧降到 1：一次 HTTP seek 实测 1.92 s，3 候选即使并发也要 3–4 s/格。
+ *
+ * ## 两个裁剪框，不是同一个
+ *
+ * `crop` 是**本地扫描副本坐标系**里的黑边框（pipeline 用扫描副本的宽高算出来的）。
+ * `remoteCrop` 是**高清流自己坐标系**里的框，只能由高清流上重新检测得到。
+ * 早先两条路径共用 `crop`，等于拿 640×360 的框去裁 1920×1080 —— 画面只剩左上角一块
+ * （见 bug 报告：竖版 2.25×、横版 3.00× 放大）。
+ *
+ * `remoteFit='contain'` 表示高清流上没法验证黑边：不裁，等比缩进格子后补黑边。
  */
 export async function extractFrameWithFallback({
   input, remote, at, dur, cellW, cellH, ffmpegPath, pick = 'mid', crop = null,
+  remoteCrop = null, remoteFit = 'cover',
 }) {
-  const grab = (src, http, candidates) => {
+  const grab = (src, http, candidates, frameCrop, fit) => {
     if (pick === 'sharp') {
-      return extractSharpest({ input: src, at, dur, cellW, cellH, ffmpegPath, http, candidates, crop });
+      return extractSharpest({
+        input: src, at, dur, cellW, cellH, ffmpegPath, http, candidates, crop: frameCrop, fit,
+      });
     }
     return extractFrameRaw({
-      input: src, at, dur, cellW, cellH, ffmpegPath, http, crop,
+      input: src, at, dur, cellW, cellH, ffmpegPath, http, crop: frameCrop, fit,
       mode: pick === 'thumb' ? 'thumb' : 'mid',
     });
   };
   if (remote?.uri) {
     try {
-      return { ...(await grab(remote.uri, remote.http, 1)), via: 'remote' };
+      return { ...(await grab(remote.uri, remote.http, 1, remoteCrop, remoteFit)), via: 'remote' };
     } catch {
       /* 直链过期或 CDN 抖动：不整次失败，落到本地那份低清 */
     }
   }
-  return { ...(await grab(input, null, pick === 'sharp' ? 3 : 1)), via: remote?.uri ? 'local-fallback' : 'local' };
+  return {
+    ...(await grab(input, null, pick === 'sharp' ? 3 : 1, crop, 'cover')),
+    via: remote?.uri ? 'local-fallback' : 'local',
+  };
 }
 
 /**

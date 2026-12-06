@@ -81,6 +81,100 @@ export const BURN_MODES = ['index', 'none'];
 // 这里 re-export 保持外部 import 路径不变（test/spike-fallback.test.mjs 就指着它）。
 export { shouldTakeSpikes } from './cuts.js';
 
+/** 黑边显著性阈值：与清单里 `padX/padY` 的报法一致，差一两个像素不算"有黑边"。 */
+const SIGNIFICANT_PAD = 0.005;
+/** 高清探测的预算：ffprobe 3 s、净画幅检测 4 s（各采样点共享）。 */
+const REMOTE_PROBE_MS = 3_000;
+const REMOTE_BOX_MS = 4_000;
+/** 高清净画幅与布局比例的容许差：1%。 */
+const REMOTE_ASPECT_TOLERANCE = 0.01;
+
+const REMOTE_COVER = Object.freeze({ remoteCrop: null, remoteFit: 'cover' });
+const REMOTE_CONTAIN = Object.freeze({ remoteCrop: null, remoteFit: 'contain' });
+
+const isFullFrameBox = (box, width, height) => Boolean(box)
+  && box.x === 0 && box.y === 0 && box.w === width && box.h === height;
+
+/**
+ * 高清框必须能直接喂给 `crop=w:h:x:y`：非负、至少 2 px、不越界。
+ * 检测器偶尔吐 NaN / 负坐标 / 越界框，那种框宁可不用。
+ */
+function isUsableRemoteBox(box, width, height) {
+  if (!box) return false;
+  const values = [box.x, box.y, box.w, box.h];
+  if (!values.every((v) => Number.isFinite(v))) return false;
+  if (box.x < 0 || box.y < 0) return false;
+  if (box.w < 2 || box.h < 2) return false;
+  if (box.x + box.w > width || box.y + box.h > height) return false;
+  return true;
+}
+
+/**
+ * 为**高清流**选一套裁剪策略（整次调用只算一次，各格共用）。
+ *
+ * 分支（与修复方案 §2 的表格一一对应）：
+ *  - 没有高清直链 / 没有 contentBox / 扫描副本没有显著黑边 → 原样 cover，**不做任何额外探测**；
+ *  - 扫描副本有真实黑边 → 在高清流上重新探尺寸、重新检测净画幅：
+ *      · 框合法且比例与布局一致 → 用**高清坐标系**的框裁，再 cover；
+ *      · 探测失败 / 框不合法 / 比例对不上 → 不裁，`contain` 保全集；
+ *      · 高清流本身没有黑边 → 回到原样 cover。
+ *
+ * 为什么不能只乘个比例：平台给不同清晰度的留边可能不同，外框比例一致也不代表内框一致。
+ *
+ * @returns {Promise<{remoteCrop: {x:number,y:number,w:number,h:number}|null, remoteFit: 'cover'|'contain'}>}
+ */
+export async function prepareRemoteCrop({
+  remoteFrame,
+  contentBox,
+  padX = 0,
+  padY = 0,
+  viewAspect = 0,
+  duration = 0,
+  ffprobePath = DEFAULT_FFPROBE,
+  ffmpegPath = DEFAULT_FFMPEG,
+  enabled = true,
+}) {
+  if (!enabled || !remoteFrame?.uri || !contentBox) return REMOTE_COVER;
+  if (!(padX > SIGNIFICANT_PAD || padY > SIGNIFICANT_PAD)) return REMOTE_COVER;
+
+  try {
+    const probe = await probeVideo(remoteFrame.uri, {
+      ffprobePath, http: remoteFrame.http, timeoutMs: REMOTE_PROBE_MS,
+    });
+    const width = Number(probe?.width);
+    const height = Number(probe?.height);
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+      return REMOTE_CONTAIN;
+    }
+    // 非直角旋转的流：ffmpeg 的默认旋转行为和检测框对不上，不冒险
+    if (Math.abs(Number(probe?.rotation) || 0) % 90 !== 0) return REMOTE_CONTAIN;
+    // 非方像素同理：cropdetect 报的是采样像素，和显示几何差一层
+    if (Number(probe?.sar) > 0 && Math.abs(Number(probe.sar) - 1) > 1e-3) return REMOTE_CONTAIN;
+
+    const box = await detectContentBox({
+      input: remoteFrame.uri,
+      width,
+      height,
+      duration: Number(probe?.duration) > 0 ? Number(probe.duration) : duration,
+      ffmpegPath,
+      http: remoteFrame.http,
+      timeoutMs: REMOTE_BOX_MS,
+      strict: true,
+    });
+    if (!isUsableRemoteBox(box, width, height)) return REMOTE_CONTAIN;
+    if (isFullFrameBox(box, width, height)) return REMOTE_COVER;
+
+    const aspect = box.w / box.h;
+    if (!(viewAspect > 0) || Math.abs(aspect - viewAspect) / viewAspect > REMOTE_ASPECT_TOLERANCE) {
+      return REMOTE_CONTAIN;
+    }
+    return { remoteCrop: box, remoteFit: 'cover' };
+  } catch {
+    // 探测阶段任何失败都不影响出图：高清帧照取，只是不裁
+    return REMOTE_CONTAIN;
+  }
+}
+
 export async function runStoryboard(opts) {
   const {
     input: inputRaw,
@@ -253,6 +347,25 @@ export async function runStoryboard(opts) {
   const padY = contentBox ? Math.max(0, (info.height - contentBox.h) / info.height) : 0;
   // 画布比例跟着**内容**走；没黑边时就是原来的 info.aspect
   const viewAspect = contentBox ? contentBox.w / contentBox.h : info.aspect;
+
+  /**
+   * 高清取帧的裁剪策略 —— 只在高清直链存在时才有意义。
+   *
+   * 扫描副本的 contentBox 是**扫描坐标系**里的像素；高清流是另一条流，尺寸常常差 2–3 倍。
+   * 直接把它拼进高清滤镜 = 只取左上角一块再放大（本次修的 bug）。
+   * 没有显著黑边时不存在这个框，直接用 cover，零额外探测。
+   */
+  const { remoteCrop, remoteFit } = await prepareRemoteCrop({
+    remoteFrame,
+    contentBox,
+    padX,
+    padY,
+    viewAspect,
+    duration: info.duration,
+    ffprobePath,
+    ffmpegPath,
+    enabled: !textOnly && !planOnly,
+  });
 
   let asrLife = null;
   let asrSeconds = null;
@@ -1285,6 +1398,8 @@ export async function runStoryboard(opts) {
       const shots = await mapPool(batch, frameConcurrency, async (j) => extractFrameWithFallback({
         input, remote: remoteFrame, at: j.cell.t, dur: 0,
         cellW: j.rect.pw, cellH: j.rect.ph, ffmpegPath, pick, crop: contentBox,
+        // 高清尝试用高清流自己的框（或 contain 保全）；本地回退仍用扫描框
+        remoteCrop, remoteFit,
       }));
       for (let i = 0; i < batch.length; i += 1) shotOf.set(`${batch[i].si}:${batch[i].k}`, shots[i]);
     }
