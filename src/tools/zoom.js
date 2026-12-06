@@ -11,7 +11,7 @@ import { boardOptions } from '../storyboard/board.js';
 import { lookupCell } from '../storyboard/cells.js';
 import { resolveInput } from '../storyboard/fetch.js';
 import { isHttpUrl } from '../storyboard/url.js';
-import { resolveDirectUrl } from '../storyboard/direct-url.js';
+import { frameSourceFromDirect, resolveDirectUrl } from '../storyboard/direct-url.js';
 import { formatForDetail } from '../storyboard/format.js';
 import { validateZoomArgs } from '../storyboard/tool-spec.js';
 import { attachSheetImages, runWithHost } from './shared.js';
@@ -40,8 +40,12 @@ export async function execute(ctx, args) {
   if (isHttpUrl(args.input)) {
     try {
       const resolved = await resolveInput(args.input, fetchOptions);
-      frameSource = resolved.frameSource
-        ?? await resolveDirectUrl(args.input, { ...fetchOptions, height: fetchOptions.zoomHeight });
+      // 两条来源字段名不同（fetch.js 给 uri，resolveDirectUrl 给 url），管线只认 uri。
+      // 统一归一一次；否则"重新解析成功"的直链会被静默丢掉，高清 zoom 退回低清。
+      frameSource = frameSourceFromDirect(
+        resolved.frameSource
+        ?? await resolveDirectUrl(args.input, { ...fetchOptions, height: fetchOptions.zoomHeight }),
+      );
     } catch {
       /* 直链拿不到就退回本地低清：糊一点，但整次调用不该失败 */
     }

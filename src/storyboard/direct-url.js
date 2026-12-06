@@ -128,3 +128,26 @@ export async function resolveDirectUrl(input, opts = {}) {
   rememberDirect(normalized, height, direct);
   return direct;
 }
+
+/**
+ * 把直链记录归一成管线认识的 `frameSource` 形状。
+ *
+ * 两条来源的字段名不一样：`fetch.js` 的 frameSource 用 `uri`，`resolveDirectUrl` 用 `url`，
+ * 而 `pipeline.js` 只读 `frameSource.uri`。不归一的话，"重新解析成功"的那条直链会被静默丢掉，
+ * 高清 zoom 退回本地低清 —— 症状是输出与扫描档 zoom 逐字节相同，清单却照样写着 reads 1080p。
+ *
+ * @param {{uri?:string,url?:string,userAgent?:string,referer?:string,height?:number,expiresAt?:number}|null} direct
+ * @returns {{uri:string,userAgent?:string,referer?:string,height?:number,expiresAt?:number}|null}
+ */
+export function frameSourceFromDirect(direct) {
+  if (!direct) return null;
+  const uri = direct.uri ?? direct.url;
+  if (!uri) return null;
+  return {
+    uri,
+    userAgent: direct.userAgent,
+    referer: direct.referer,
+    height: direct.height,
+    expiresAt: direct.expiresAt,
+  };
+}
