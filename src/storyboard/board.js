@@ -189,6 +189,7 @@ export function boardOptions(args = {}, { kind = 'board', frameSource = null } =
     : {
       sceneDetector: scene.mode,
       ...(scene.model ? { liquidModel: scene.model } : {}),
+      ...(scene.trnnModel ? { trnnModel: scene.trnnModel } : {}),
       ...(scene.stride > 1 ? { shadowStride: scene.stride } : {}),
       // 默认 `tap`（帧复用）；只有显式写 `decode` 才回退成"模型自己再解一遍"
       ...(scene.frames === 'decode' ? { shadowFrames: 'decode' } : {}),

@@ -45,6 +45,7 @@ import { DIM, FEATURES, FEATURE_VERSION, createFeatures } from './features.js';
 import { SCAN_H, SCAN_W, frameDecodeArgs, frameToHsv, mcRatioScore, scorePair } from './scan.js';
 import { DEFAULT_FFMPEG } from './probe.js';
 import { decodeCuts, forward, pickTheta } from './cfc.js';
+import { forwardTrnn, loadTrnnModel } from './trnn.js';
 import { cacheDir } from './cache.js';
 
 /**
@@ -53,7 +54,7 @@ import { cacheDir } from './cache.js';
  * ⚠️ **顺序不再代表默认值** —— 默认由 `DEFAULT_SCENE_DETECTOR` 决定（见下）。
  * 以前这里靠"第一个就是默认"隐式表达，改默认时得连带挪数组，容易漏。
  */
-export const SCENE_DETECTORS = Object.freeze(['hsv', 'shadow', 'liquid', 'lnn']);
+export const SCENE_DETECTORS = Object.freeze(['hsv', 'shadow', 'liquid', 'lnn', 'trnn']);
 
 /**
  * 用户可见的名字 → 内部名字。
@@ -114,6 +115,8 @@ export function sceneAlgorithmLabel(mode) {
  * 要判断准不准看留出折（`out/joint-v4/`），见 `LNN-优化-交接-20261122.md` §8。
  */
 export const BUNDLED_MODEL = fileURLToPath(new URL('./lnn-model.json', import.meta.url));
+/** TRNN 的内置权重（`sceneDetector: "trnn"` 时用；`trnnModel` 可覆盖）。 */
+export const BUNDLED_TRNN_MODEL = fileURLToPath(new URL('./trnn-model.json', import.meta.url));
 /**
  * 「两个切点算一致」的容差（帧）。**必须等于 `bench/eval/datasets.mjs` 的 `TOL_FRAMES`**：
  * 分歧率的判据要和 96.4 / 73.6 那两个数字同一把尺子，否则"分歧 5%"和"F1 掉 5 个点"
@@ -182,7 +185,8 @@ export function shadowLogPath(env = process.env) {
  *
  * @param {object} cfg 已经解析过的 video.json
  * @param {{env?:object}} [o] 只给测试用；`shadowLog` 可覆盖日志路径
- * @returns {{mode:string, model:string|null, stride:number, logPath:string, note:string|null}}
+ * @returns {{mode:string, model:string|null, trnnModel:string|null, stride:number,
+ *            logPath:string, note:string|null}}
  */
 export function readSceneConfig(cfg = {}, { env = process.env } = {}) {
   const raw = cfg && typeof cfg === 'object' ? cfg : {};
@@ -190,6 +194,9 @@ export function readSceneConfig(cfg = {}, { env = process.env } = {}) {
   const known = !modeRaw || SCENE_DETECTORS.includes(modeRaw);
   const model = typeof raw.liquidModel === 'string' && raw.liquidModel.trim()
     ? raw.liquidModel.trim()
+    : null;
+  const trnnModel = typeof raw.trnnModel === 'string' && raw.trnnModel.trim()
+    ? raw.trnnModel.trim()
     : null;
   const stride = Math.max(1, Math.min(60, Math.round(Number(raw.shadowStride) || 1)));
   const framesRaw = String(raw.shadowFrames ?? '').trim().toLowerCase();
@@ -289,6 +296,26 @@ export function compareCuts(cutsHsv, cutsLiquid, { fps = 25, tolFrames = TOL_FRA
  *                    theta:number, thetaQ:number, format:string, marksUsable:boolean,
  *                    dtIdx:number, dropped:Set<string>, units:number, dim:number}>}
  */
+/**
+ * 按 `kind` 加载模型：`cfc`（含 lnn/liquid）走 `loadLiquidModel`，`trnn` 走 `loadTrnnModel`。
+ * 两条路返回的 `md` 字段对齐（mean/std/dropped/theta/path），所以 `createSink` 不用改。
+ */
+export async function loadSceneModel(kind, path) {
+  if (kind !== 'trnn') return loadLiquidModel(path);
+  const target = path || BUNDLED_TRNN_MODEL;
+  if (!existsSync(target)) {
+    throw new Error(path
+      ? `TRNN 模型文件不存在：${target}`
+      : `内置 TRNN 模型缺失：${target}（安装包不完整，请重装插件）`);
+  }
+  const j = JSON.parse(await readFile(target, 'utf8'));
+  if (j.featureVersion !== FEATURE_VERSION) {
+    throw new Error(`特征版本不匹配：模型 ${j.featureVersion} / 当前 ${FEATURE_VERSION}`);
+  }
+  if (j.dim !== DIM) throw new Error(`模型维数对不上：dim ${j.dim} / 当前特征 ${DIM} 维`);
+  return loadTrnnModel(j, target);
+}
+
 export async function loadLiquidModel(path) {
   const target = path || BUNDLED_MODEL;
   if (!existsSync(target)) {
@@ -398,7 +425,7 @@ function createSink({ md, fpsEff, stride, estimate = 4096 }) {
  *                    result:Function, seen:number}>} 模型加载失败时 `md=null`，
  *          此时 `onFrame` 也是 null，`shadowPass` 会照常记一条 `ok:false`。
  */
-export async function openFrameTap({ modelPath, fps, stride = 1, estimate = 4096 }) {
+export async function openFrameTap({ modelPath, fps, stride = 1, estimate = 4096, modelKind = 'cfc' }) {
   // fps 不合法时不要建（`t = n / (fps/step)` 会算出 Infinity，特征全脏）。返回一个死的。 --
   if (!(fps > 0)) {
     return {
@@ -407,7 +434,7 @@ export async function openFrameTap({ modelPath, fps, stride = 1, estimate = 4096
   }
   let md;
   try {
-    md = await loadLiquidModel(modelPath);
+    md = await loadSceneModel(modelKind, modelPath);
   } catch (e) {
     return {
       md: null, error: String(e?.message ?? e).slice(0, 200), onFrame: null, result: () => null, seen: 0,
@@ -565,7 +592,9 @@ export async function predictCuts({
   for (let i = 0; i < matrix.n; i += 1) { rows[i] = i; dts[i] = dt; }
 
   const fw0 = Date.now();
-  const { out } = forward(md.model, matrix.X, rows, dts);
+  const out = md.kind === 'trnn'
+    ? forwardTrnn(md, matrix.X, matrix.n)
+    : forward(md.model, matrix.X, rows, dts).out;
   const msForward = Date.now() - fw0;
 
   const fpsEff = fps / matrix.stride;
@@ -576,9 +605,17 @@ export async function predictCuts({
    * 快剪素材会欠检（SHOT 上 10 刀只报 1 刀）。实测自适应后 BBC 94.8→95.3、SHOT 69.5→76.9。
    * 判据只看概率序列（见 `cfc.js:pickTheta`），不碰真值，所以可以在线上直接用。
    */
-  const thetaAuto = pickTheta(out.cut, { fps: fpsEff });
+  const thetaAuto = pickTheta(out.cut, {
+    fps: fpsEff,
+    // TRNN 的 k / 间隔是在训练段上标定的（写进模型文件）；CfC 那条保持 k=1.0 的现役口径
+    k: md.kind === 'trnn' ? md.thetaK : 1.0,
+  });
   // 时间轴换算：第 i 个样本对应 `i / fpsEff` 秒；decodeCuts 用 fpsEff 就是为了这一点
-  const predCuts = decodeCuts(out.cut, { fps: fpsEff, theta: thetaAuto });
+  const predCuts = decodeCuts(out.cut, {
+    fps: fpsEff, theta: thetaAuto,
+    peakWin: md.kind === 'trnn' ? md.peakWin : 3,
+    minGap: md.kind === 'trnn' ? md.minGap : 0.35,
+  });
   /**
    * 出点连同**它自己的概率**一起带出去。
    *
@@ -628,7 +665,7 @@ export async function predictCuts({
 export async function shadowPass(o) {
   const {
     input, fps, start = 0, end, duration, frames = null,
-    cuts = [], thetaHsv = null, modelPath = null, stride = 1,
+    cuts = [], thetaHsv = null, modelPath = null, stride = 1, modelKind = 'cfc',
     logPath = shadowLogPath(), ffmpegPath = DEFAULT_FFMPEG,
     signal, writeLog = true,
     /** `openFrameTap()` 的返回值：扫描已经顺便把帧喂好了，这一遍不再解码。 */
@@ -659,7 +696,7 @@ export async function shadowPass(o) {
   try {
     if (!(fps > 0)) throw new Error(`fps 不合法：${fps}`);
     // 模型可能已经在 `openFrameTap()` 里加载过（帧出口需要 mean/std），别加载两次
-    const md = tap?.md ?? await loadLiquidModel(modelPath);
+    const md = tap?.md ?? await loadSceneModel(modelKind, modelPath);
     const r = await predictCuts({
       input, fps, start, end, stride, ffmpegPath, signal, md,
       tapped: tap ? tap.result() : null,

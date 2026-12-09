@@ -215,6 +215,8 @@ export async function runStoryboard(opts) {
     sceneNote: configSceneNote = null,
     /** 模型路径。空 = 用**内置模型**（`shadow.js:BUNDLED_MODEL`）；填了才覆盖。 */
     liquidModel = null,
+    /** TRNN 的模型路径（`sceneDetector: "trnn"` 时用）。空 = 内置 `trnn-model.json`。 */
+    trnnModel = null,
     /** shadow 的降采样步长。>1 只能看分歧率（`s_adj` 会抬高、`theta` 不成立）。 */
     shadowStride = 1,
     /** shadow 日志路径。空 = `cacheDir()/shadow-cuts.jsonl`。 */
@@ -443,7 +445,8 @@ export async function runStoryboard(opts) {
   // 所以连模型都别加载 —— 白读 210 KB。
   if (sceneMode !== 'hsv' && !planOnly && !textOnly && !precomputed && shadowFrames !== 'decode') {
     frameTap = await openFrameTap({
-      modelPath: liquidModel,
+      modelPath: sceneMode === 'trnn' ? trnnModel : liquidModel,
+      modelKind: sceneMode === 'trnn' ? 'trnn' : 'cfc',
       fps: info.fps,
       stride: shadowStride,
       estimate: Number.isFinite(winDur) ? Math.ceil((winDur * info.fps) / Math.max(1, shadowStride)) + 8 : 4096,
@@ -567,7 +570,9 @@ export async function runStoryboard(opts) {
         input, fps: info.fps, start: winStart, end: winStart + winDur,
         duration: info.duration, frames: scan.frames ?? null,
         cuts, thetaHsv: scan.threshold ?? null,
-        modelPath: liquidModel, stride: shadowStride,
+        modelPath: sceneMode === 'trnn' ? trnnModel : liquidModel,
+        modelKind: sceneMode === 'trnn' ? 'trnn' : 'cfc',
+        stride: shadowStride,
         logPath, ffmpegPath,
         tap: frameTap,
         // 只在"自己解码"那条路上用到；与扫描同一档，避免缓存命中前后拿到两套像素
@@ -577,7 +582,7 @@ export async function runStoryboard(opts) {
       shadowInfo = { ...shadowInfo, log: logPath };
       mark('shadow');
 
-      if (sceneMode === 'liquid') {
+      if (sceneMode === 'liquid' || sceneMode === 'trnn') {
         const verdict = liquidDecision({
           ok: shadowInfo.ok === true,
           cutsHsv: shadowInfo.cutsHsv ?? cuts.length,
@@ -620,7 +625,7 @@ export async function runStoryboard(opts) {
           trace.push(`scene:liquid:${cuts.length}->${next.length}`);
           cuts = next;
           refinedBursts.length = 0;   // hsv 链路的细扫结果与现在的 cuts 无关了
-          sceneApplied = 'liquid';
+          sceneApplied = sceneMode === 'trnn' ? 'trnn' : 'liquid';
         }
       }
     }
