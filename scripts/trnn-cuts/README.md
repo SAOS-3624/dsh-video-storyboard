@@ -1,8 +1,22 @@
 # trnn-cuts —— TRNN 在切口检测（cuts）上的跑分
 
 > 数据与逐条结果在 `bench/eval/train/trnn/`（**该目录不进 git**，只有脚本进）。
-> 通用架构（记忆环 / 取点 / 各档模型）在**另一个仓库** `TRNN`，与本仓库同级目录；
-> 路径可用环境变量 `TRNN_REPO` 覆盖。
+> 通用架构（记忆环 / 取点 / 各档模型）在**另一个仓库** `TRNN`。
+> **运行时只读本地快照 `_vendor/`**（见 `_vendor/VENDOR.md`）—— 上游怎么改都不影响这里；
+> 要受益于上游改进，跑一次 `python sync_vendor.py`，然后**重跑 5 折**确认数字没漂。
+
+## 目录
+
+| 路径 | 是什么 |
+|---|---|
+| `eval_cuts.py` / `bench_speed.py` | 评测 / 开销，`sys.path` 指向 `_vendor/` |
+| `sync_vendor.py` | **显式**把上游快照同步过来（`--check` 只比对） |
+| `cuts_data.py` / `sklearn_lite.py` | 本仓库自己的：数据装载 / 指标（上游没有这两个） |
+| `_vendor/` | 通用架构的冻结快照（5 个文件），**不要手改** |
+
+⚠️ `bench/eval/train/trnn/` 里另有一份 `cuts_data.py`、`eval_cuts.py`（本地工作副本，
+不进 git）。两边的 `cuts_data.py` 内容**已经不一致**（11755 vs 11636 字节），
+哪份是正本需要确认 —— 合并前别拿两边的数字互相比较。
 
 ## 为什么放在 `scripts/` 而不是 `bench/`
 

@@ -38,12 +38,22 @@ import torch.nn.functional as F
 
 HERE = Path(__file__).resolve().parent
 # ⚠️ 这个文件**属于 storyboard**（切成特化的评测），通用架构在 3-Life/trnn。
-# 所以 import 路径要显式指向那边 —— 不要把 cuts 相关的东西放回 trnn 仓库。
-# 通用架构（记忆环 / 取点 / 各档模型）在另一个仓库 `TRNN`，与本仓库**同级**。
-# 用环境变量覆盖：`TRNN_REPO=/path/to/trnn`。
-TRNN_REPO = Path(os.environ.get("TRNN_REPO", HERE.parents[1].parent / "trnn"))
-for _p in (HERE, TRNN_REPO, TRNN_REPO / "bench_seq"):
+# 运行时只认 `_vendor/`（通用架构的冻结快照）—— 上游随便改都不影响这里。
+# 见 `_vendor/VENDOR.md`；要同步上游请显式跑 `sync_vendor.py`。
+VENDOR = HERE / "_vendor"
+if not VENDOR.is_dir():
+    sys.exit(f"缺少冻结快照 {VENDOR}（见 scripts/trnn-cuts/_vendor/VENDOR.md）")
+# VENDOR 先（models/ring/fast_scan/spec_model/spectral/sklearn_lite 从这儿拿），
+# HERE 后（cuts_data / eval_cuts 本身）。两次 insert(0) ⇒ 最终 VENDOR 在前。
+for _p in (HERE, VENDOR):
     if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+# 可选逃生口：TRNN_REPO=... 显式指向上游（用最新代码，**结果不可与历史数字直接比**）
+_UPSTREAM = os.environ.get("TRNN_REPO")
+if _UPSTREAM:
+    print(f"⚠️  TRNN_REPO={_UPSTREAM} ⇒ 本次用上游最新代码，不走快照", file=sys.stderr)
+    for _p in (Path(_UPSTREAM), Path(_UPSTREAM) / "bench_seq"):
         sys.path.insert(0, str(_p))
 
 from cuts_data import WIN, CutsDS, make_cuts                        # noqa: E402

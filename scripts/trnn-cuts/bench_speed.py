@@ -18,11 +18,18 @@ from pathlib import Path
 import torch
 
 HERE = Path(__file__).resolve().parent
-# 通用架构（记忆环 / 取点 / 各档模型）在另一个仓库 `TRNN`，与本仓库**同级**。
-# 用环境变量覆盖：`TRNN_REPO=/path/to/trnn`。
-TRNN_REPO = Path(os.environ.get("TRNN_REPO", HERE.parents[1].parent / "trnn"))
-for _p in (HERE, TRNN_REPO, TRNN_REPO / "bench_seq"):
+# 运行时只认 `_vendor/`（通用架构的冻结快照）—— 见 `_vendor/VENDOR.md`。
+VENDOR = HERE / "_vendor"
+if not VENDOR.is_dir():
+    sys.exit(f"缺少冻结快照 {VENDOR}（见 scripts/trnn-cuts/_vendor/VENDOR.md）")
+for _p in (HERE, VENDOR):
     if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+_UPSTREAM = os.environ.get("TRNN_REPO")
+if _UPSTREAM:
+    print(f"⚠️  TRNN_REPO={_UPSTREAM} ⇒ 本次用上游最新代码，不走快照", file=sys.stderr)
+    for _p in (Path(_UPSTREAM), Path(_UPSTREAM) / "bench_seq"):
         sys.path.insert(0, str(_p))
 
 from cuts_data import make_cuts                                  # noqa: E402
