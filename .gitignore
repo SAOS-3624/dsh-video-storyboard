@@ -33,3 +33,6 @@ out-packed/
 # .workbuddy 是内部笔记与临时脚本 —— 都不该进版本库
 bench/
 .workbuddy/
+
+# 跑分产物（每次都重生成）
+scripts/trnn-cuts/runs/
