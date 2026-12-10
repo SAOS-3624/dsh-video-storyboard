@@ -344,7 +344,8 @@ class TRNNBase(nn.Module):
                  orth_param: str = "cayley", gain: bool = False,
                  iso_sq: bool = True, iso_R: float = 4.0, out_hidden: int = 0,
                  out_periodic: int = 0, pick: str = "learned",
-                 in_mode: str = "fft", include_dc: bool = True):
+                 in_mode: str = "fft", include_dc: bool = True,
+                 skew_param: bool = False):
         super().__init__()
         self.H, self.d, self.n2 = H, d, n2
         # ---- 取点规则（2026-12-10 用户拍板：默认学）----
@@ -412,7 +413,21 @@ class TRNNBase(nn.Module):
             self.register_buffer("Pin", _fft_pick(d, n2, include_dc=include_dc))
         else:
             self.register_buffer("Pin", torch.zeros(0), persistent=False)
-        self.P = nn.Parameter(random_skew(H, seed=seed))            # Cayley 参数（R 的）
+        # ---- A 的参数化：正交只用 P 的**反对称部分**（W = P − Pᵀ）⇒ P 的对称一半梯度恒为 0。
+        # `skew_param=True` 只存上三角 H(H−1)/2 个（存一半的值、_W() 里乘 2，
+        # 保证初值与一步 Adam 的 |ΔW| 都与旧写法逐位相同），省下 H(H+1)/2 个死参数。
+        # 默认 False ⇒ **行为完全不变**；换参数化会改 state_dict（多 P_tri、P 变 buffer）。
+        _P0 = random_skew(H, seed=seed)
+        self.skew_param = bool(skew_param) and orth_param in ("cayley", "expm")
+        if self.skew_param:
+            _ii, _jj = torch.triu_indices(H, H, offset=1)
+            self.register_buffer("_tri_i", _ii, persistent=False)
+            self.register_buffer("_tri_j", _jj, persistent=False)
+            self.P_tri = nn.Parameter(_P0[_ii, _jj].clone() * 0.5)
+            self.register_buffer("P", _P0.clone())                  # 占位，旧键名仍可加载
+        else:
+            self.P = nn.Parameter(_P0)                              # Cayley / expm 参数（R 的）
+            self.P_tri = None
         # D 的对数衰减参数。λ=0 时不建，保持"纯正交"逐位不变。
         # 默认初值 = **几何阶梯**（S4/HiPPO 那一族的做法）：d_i = exp(−λ·i/(K−1))，
         # 一开始就带上 K 个时间尺度，跨度恰好是 λ。全部相等的初值会被 σ 的饱和卡住（实测过）。
@@ -496,9 +511,22 @@ class TRNNBase(nn.Module):
                     "grad_max": round(float(g.max()), 4)}
 
     # ---- 循环矩阵 ----
+    def _W(self) -> torch.Tensor:
+        """`A` 参数化用的反对称矩阵 `W`。`skew_param` 时由上三角现搭（×2），否则 `P − Pᵀ`。"""
+        if self.P_tri is None:
+            return self.P - self.P.T
+        W = torch.zeros(self.H, self.H, dtype=self.P_tri.dtype, device=self.P_tri.device)
+        W = W.index_put((self._tri_i, self._tri_j), self.P_tri)
+        return 2.0 * (W - W.T)
+
     def A_(self) -> torch.Tensor:
         """`A = D · R`（行缩放）。`λ=0` 时 `s is None` ⇒ 直接返回 R，与正交版逐位一致。"""
-        R = skew_to_A(self.P) if self.orth_param == "cayley" else expm_to_A(self.P)
+        W = self._W()
+        if self.orth_param == "cayley":
+            I = torch.eye(W.shape[0], dtype=W.dtype, device=W.device)
+            R = torch.linalg.solve(I + W, I - W)
+        else:
+            R = torch.matrix_exp(W)
         if self.s is None:
             return R
         d = torch.exp(-self.dr_lam * torch.sigmoid(self.s))        # (K,) ∈ [e^−λ, 1]

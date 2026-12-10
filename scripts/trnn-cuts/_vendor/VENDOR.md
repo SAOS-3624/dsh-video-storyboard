@@ -23,6 +23,16 @@
 | `spec_model.py` | 谱取点档（两路 FFT + 可学取点） |
 | `spectral.py` | 谱取点的底层（`SpectralBranch`） |
 
+## 本地补丁（2026-12-11）：`_vendor/models.py` 打过一个**只加开关**的补丁
+
+`skew_param: bool = False` —— `A` 的参数只存上三角 `H(H−1)/2` 个（省掉 `H(H+1)/2` 个
+梯度恒为 0 的死参数）。**默认 False，行为逐位不变**（同种子下导出张量与前向输出 max|Δ| = 0）。
+所以 `sync_vendor.py --check` 会报 `models.py 不同` —— 这是预期的，**别整包覆盖**：
+上游此刻还有行为变更（`in_mode="fft"` 不再冻住 `W_x` 等），整包同步必须重跑 5 折。
+
+要启用：`TRNN_Calc32(..., skew_param=True)`。
+⚠️ 换参数化会改 state_dict（多 `P_tri`、`P` 变 buffer）⇒ 旧 checkpoint 要 `strict=False`。
+
 ## 不在这里的东西
 
 `sklearn_lite.py`（auc / ap / best_f1）**是本仓库自己的**，住在 `scripts/trnn-cuts/`。
