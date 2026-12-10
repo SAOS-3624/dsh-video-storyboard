@@ -1,0 +1,14 @@
+{
+  "name": "dsh-video-storyboard",
+  "displayName": "Video Storyboard",
+  "version": "0.9.0",
+  "description": "Shot-aware video storyboard MCP plugin: turn local videos or yt-dlp links into citable contact sheets with timestamped transcripts, zoom inspection, subtitle strips, and Bilibili sprite/danmaku lookup.",
+  "author": "SAOS-3624",
+  "homepage": "https://github.com/SAOS-3624/dsh-video-storyboard#readme",
+  "repository": "https://github.com/SAOS-3624/dsh-video-storyboard",
+  "suggestedPrompts": [
+    "Probe this video and generate a storyboard overview so we can discuss its shots",
+    "Watch the first 5 minutes of this video in segments and summarize key scenes with timestamps",
+    "Locate where a specific quote appears in this video and zoom in on that moment"
+  ]
+}
