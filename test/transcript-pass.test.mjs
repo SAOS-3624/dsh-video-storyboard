@@ -71,7 +71,7 @@ async function startFakeAsr(segments) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
   return {
-    baseUrl: `http://127.0.0.1:${port}/v1`,
+    baseUrl: `http://127.0.0.1:${port}/v1/audio/transcriptions`,
     seen,
     close: () => new Promise((r) => server.close(r)),
   };
@@ -207,7 +207,7 @@ test('后端不可达：失败要带原因，不能静默返回空句子', async
   try {
     const media = await makeMedia(dir);
     // 指到一个一定没人听的端口：这条路必须"报错且说清"，而不是 ok:true + []
-    const r = await withAsr('http://127.0.0.1:9/v1', () => prefetchTranscript({
+    const r = await withAsr('http://127.0.0.1:9/v1/audio/transcriptions', () => prefetchTranscript({
       input: media, from: 0, to: 5, ffmpegPath: DEFAULT_FFMPEG, asrKey: 'test-key', cache: false,
     }));
     assert.equal(r.ok, false, '服务不可达时必须返回 ok:false');

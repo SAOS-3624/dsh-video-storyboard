@@ -41,7 +41,7 @@
 
 配 `~/.dsh/asr.json`（本机地址不需要 key）：
 
-    { "baseUrl": "http://127.0.0.1:8000/v1", "model": "paraformer-zh-2024-03-09", "language": "zh",
+    { "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions", "model": "paraformer-zh-2024-03-09", "language": "zh",
       "manage": { "start": ["/path/to/.venv/bin/python", "/path/to/reference-server-sherpa.py"],
                   "idleMs": 5000, "waitMs": 60000 } }
 

@@ -59,12 +59,12 @@
 
 ```json
 // 本机服务（免费，不需要 key）
-{ "baseUrl": "http://127.0.0.1:8000/v1" }
+{ "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions" }
 ```
 
 ```json
 // 云端（要 key，按量计费）
-{ "key": "sk-...", "baseUrl": "https://api.siliconflow.cn/v1",
+{ "key": "sk-...", "baseUrl": "https://api.siliconflow.cn/v1/audio/transcriptions",
   "model": "FunAudioLLM/SenseVoiceSmall" }
 ```
 
@@ -74,8 +74,11 @@
 
 本机地址（`127.0.0.1` / `localhost` / `[::1]` / `0.0.0.0`）**不需要 key**，这是设计。
 
-如果它仍说没配，多半是 `baseUrl` 写了 `http://127.0.0.1:8000`（少了 `/v1`）导致被当成未知端点，
+如果它仍说没配，多半是 `baseUrl` 没写完整端点（例如只写到 `http://127.0.0.1:8000/v1`，
+少了 `/audio/transcriptions`），导致请求打到了服务根而不是转写接口；
 或者环境变量 `DSH_ASR_BASE_URL` 指到了别处（**环境变量优先级高于 `asr.json`**）。
+
+> 旧版配置里 `baseUrl` 只写到 `/v1`；现在请补上 `/audio/transcriptions`，插件不再自动拼接。
 
 `node bin/doctor.mjs` 第 3 段会打印"实际在用的 baseUrl 和它的来源（env / file / default）"。
 

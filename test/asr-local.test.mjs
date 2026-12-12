@@ -45,7 +45,7 @@ async function startFakeAsr(handler) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  return { baseUrl: `http://127.0.0.1:${port}/v1`, seen, close: () => new Promise((r) => server.close(r)) };
+  return { baseUrl: `http://127.0.0.1:${port}/v1/audio/transcriptions`, seen, close: () => new Promise((r) => server.close(r)) };
 }
 
 async function makeAudio(dir) {
@@ -127,7 +127,7 @@ test('ASR 客户端：服务端 4xx 时要抛错（便于上层标 asr-failed）
 
 test('ASR 客户端：云端没配 key → 直接返回 null，不发请求', async () => {
   // 云端必须 key（没有必然 401）。本机服务不在此列 —— 见下一条。
-  const result = await transcribe({ input: 'whatever.mp4', baseUrl: 'https://api.example.com/v1', apiKey: null });
+  const result = await transcribe({ input: 'whatever.mp4', baseUrl: 'https://api.example.com/v1/audio/transcriptions', apiKey: null });
   assert.equal(result, null);
 });
 
@@ -150,7 +150,7 @@ test('ASR 客户端：配了热词就把它作为 hotword 字段发出去', asyn
 test('ASR 客户端：本机服务没配 key 也会真的去请求（不要求假 key）', async () => {
   // 自己跑的 FunASR 不校验 Authorization；逼用户填 key 只会让"能不能用"取决于文档
   await assert.rejects(
-    () => transcribe({ input: 'whatever.mp4', baseUrl: 'http://127.0.0.1:9/v1', apiKey: null }),
+    () => transcribe({ input: 'whatever.mp4', baseUrl: 'http://127.0.0.1:9/v1/audio/transcriptions', apiKey: null }),
     /./,
     '应该尝试连接（然后失败），而不是提前 return null',
   );
@@ -163,8 +163,8 @@ test('ASR 客户端：本机服务没配 key 也会真的去请求（不要求�
  * 所以判据只能是"有 key 或 baseUrl 指向本机"。
  */
 test('canTranscribe / needsCloudKey: 判据必须和 transcribe() 的门一致', () => {
-  const cloud = { baseUrl: 'https://api.example.com/v1', keyEnv: '__NO_SUCH_ENV__' };
-  const local = { baseUrl: 'http://127.0.0.1:8000/v1', keyEnv: '__NO_SUCH_ENV__' };
+  const cloud = { baseUrl: 'https://api.example.com/v1/audio/transcriptions', keyEnv: '__NO_SUCH_ENV__' };
+  const local = { baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions', keyEnv: '__NO_SUCH_ENV__' };
 
   assert.equal(needsCloudKey(cloud.baseUrl, undefined), true);
   assert.equal(needsCloudKey(local.baseUrl, undefined), false);
@@ -280,11 +280,11 @@ test('漂移回归：长音频单发会偏移，切片后归位', async (t) => {
 
 test('resolveAsrConfig: 环境变量优先于 asr.json', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-cfg-'));
-  await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://file/v1', key: 'file-key', model: 'file-model' }));
+  await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://file/v1/audio/transcriptions', key: 'file-key', model: 'file-model' }));
   try {
-    const env = { DSH_HOME: dir, DSH_ASR_BASE_URL: 'http://env/v1', DSH_ASR_KEY: 'env-key' };
+    const env = { DSH_HOME: dir, DSH_ASR_BASE_URL: 'http://env/v1/audio/transcriptions', DSH_ASR_KEY: 'env-key' };
     const cfg = resolveAsrConfig(env);
-    assert.equal(cfg.baseUrl, 'http://env/v1');
+    assert.equal(cfg.baseUrl, 'http://env/v1/audio/transcriptions');
     assert.equal(cfg.source, 'env');
     assert.equal(cfg.model, 'file-model', '没被 env 覆盖的字段应落到文件');
   } finally {
@@ -294,10 +294,10 @@ test('resolveAsrConfig: 环境变量优先于 asr.json', async () => {
 
 test('resolveAsrConfig: 没有 env 时读 $DSH_HOME/asr.json', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-cfg-'));
-  await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8000/v1', key: 'local-key' }));
+  await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions', key: 'local-key' }));
   try {
     const cfg = resolveAsrConfig({ DSH_HOME: dir });
-    assert.equal(cfg.baseUrl, 'http://127.0.0.1:8000/v1');
+    assert.equal(cfg.baseUrl, 'http://127.0.0.1:8000/v1/audio/transcriptions');
     assert.equal(cfg.fileKey, 'local-key');
     assert.equal(cfg.source, 'file');
     assert.ok(cfg.configPath.endsWith('asr.json'));
@@ -312,7 +312,7 @@ test('resolveAsrConfig: 坏 JSON / 缺文件时退回默认', async () => {
   try {
     const cfg = resolveAsrConfig({ DSH_HOME: dir });
     assert.equal(cfg.source, 'default');
-    assert.equal(cfg.baseUrl, 'https://api.siliconflow.cn/v1');
+    assert.equal(cfg.baseUrl, 'https://api.siliconflow.cn/v1/audio/transcriptions');
     assert.equal(cfg.fileKey, undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -321,7 +321,7 @@ test('resolveAsrConfig: 坏 JSON / 缺文件时退回默认', async () => {
 
 test('describeAsrTarget: 带出目标与配置来源，但绝不含 key', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-cfg-'));
-  await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8000/v1', key: 'super-secret' }));
+  await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions', key: 'super-secret' }));
   try {
     const label = describeAsrTarget(resolveAsrConfig({ DSH_HOME: dir }));
     assert.match(label, /127\.0\.0\.1:8000/);
@@ -399,7 +399,7 @@ test('applyTermMap: 空词典 / 空输入不炸', () => {
 test('resolveAsrConfig: 读取 asr.json 里的 terms', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-cfg-'));
   await writeFile(join(dir, 'asr.json'), JSON.stringify({
-    baseUrl: 'http://127.0.0.1:8000/v1', key: 'k', terms: { 苍野: '沧野' },
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions', key: 'k', terms: { 苍野: '沧野' },
   }));
   try {
     const cfg = resolveAsrConfig({ DSH_HOME: dir });
@@ -415,12 +415,12 @@ test('resolveAsrConfig: 改完 asr.json 立刻生效（不用重启宿主）', a
   const dir = await mkdtemp(join(tmpdir(), 'dsh-cfg-'));
   const cfgPath = join(dir, 'asr.json');
   try {
-    await writeFile(cfgPath, JSON.stringify({ baseUrl: 'http://127.0.0.1:8001/v1', key: 'k1' }));
-    assert.equal(resolveAsrConfig({ DSH_HOME: dir }).baseUrl, 'http://127.0.0.1:8001/v1');
+    await writeFile(cfgPath, JSON.stringify({ baseUrl: 'http://127.0.0.1:8001/v1/audio/transcriptions', key: 'k1' }));
+    assert.equal(resolveAsrConfig({ DSH_HOME: dir }).baseUrl, 'http://127.0.0.1:8001/v1/audio/transcriptions');
     // 睡 10ms 保证 mtime 一定变（同毫秒覆盖会命中记忆）
     await new Promise((r) => setTimeout(r, 10));
-    await writeFile(cfgPath, JSON.stringify({ baseUrl: 'http://127.0.0.1:8002/v1', key: 'k2' }));
-    assert.equal(resolveAsrConfig({ DSH_HOME: dir }).baseUrl, 'http://127.0.0.1:8002/v1');
+    await writeFile(cfgPath, JSON.stringify({ baseUrl: 'http://127.0.0.1:8002/v1/audio/transcriptions', key: 'k2' }));
+    assert.equal(resolveAsrConfig({ DSH_HOME: dir }).baseUrl, 'http://127.0.0.1:8002/v1/audio/transcriptions');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -435,11 +435,11 @@ test('ASR_DEFAULTS: 是活视图，不是快照', async () => {
   // 环境变量优先级高于文件：不清掉的话这条断言测的是环境，不是文件
   delete process.env.DSH_ASR_BASE_URL;
   try {
-    await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8123/v1', key: 'k' }));
-    assert.equal(ASR_DEFAULTS.baseUrl, 'http://127.0.0.1:8123/v1');
+    await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8123/v1/audio/transcriptions', key: 'k' }));
+    assert.equal(ASR_DEFAULTS.baseUrl, 'http://127.0.0.1:8123/v1/audio/transcriptions');
     await new Promise((r) => setTimeout(r, 10));
-    await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8124/v1', key: 'k' }));
-    assert.equal(ASR_DEFAULTS.baseUrl, 'http://127.0.0.1:8124/v1');
+    await writeFile(join(dir, 'asr.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:8124/v1/audio/transcriptions', key: 'k' }));
+    assert.equal(ASR_DEFAULTS.baseUrl, 'http://127.0.0.1:8124/v1/audio/transcriptions');
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = prevHome;

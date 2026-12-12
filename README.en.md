@@ -344,7 +344,7 @@ corrections in `~/.dsh/asr.json` and they are applied deterministically, single-
 reported in the text block:
 
 ```json
-{ "baseUrl": "http://127.0.0.1:8000/v1", "key": "local", "terms": { "绘插": "彗差", "巴与怪": "八羽怪" } }
+{ "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions", "key": "local", "terms": { "绘插": "彗差", "巴与怪": "八羽怪" } }
 ```
 
 ### Two tools, one pipeline
@@ -489,9 +489,10 @@ attached to cells, and an audio envelope on the same axis as the pictures.
 ## ASR endpoint contract
 
 The transcript layer talks to any OpenAI-compatible `/audio/transcriptions` (local FunASR, SiliconFlow,
-whisper-server…). The exact request/response shape, the two failure modes that will bite you
-(long-request timestamp drift, ASR inventing words over music), and how to check each one are in
-[docs/asr-contract.md](./docs/asr-contract.md).
+whisper-server…). `DSH_ASR_BASE_URL` / `baseUrl` is the **complete endpoint URL** (it already includes
+`/audio/transcriptions`) — the client appends nothing. The exact request/response shape, the two failure
+modes that will bite you (long-request timestamp drift, ASR inventing words over music), and how to check
+each one are in [docs/asr-contract.md](./docs/asr-contract.md).
 
 ## Compliance
 

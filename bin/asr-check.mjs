@@ -62,7 +62,7 @@ if (!canTranscribe(asrCfg, apiKey)) {
   console.log('  Windows PowerShell:  $env:' + asrCfg.keyEnv + ' = "sk-..."');
   console.log('  Git Bash / WSL:      export ' + asrCfg.keyEnv + '=sk-...');
   console.log('可选：DSH_ASR_BASE_URL / DSH_ASR_MODEL / DSH_ASR_LANG（默认 zh）');
-  console.log('      自建 funasr-server 也可以，只要它兼容 OpenAI 的 /audio/transcriptions。');
+  console.log('      自建 funasr-server 也可以，只要它兼容 OpenAI 的 /audio/transcriptions（baseUrl 要写完整端点）。');
   process.exit(1);
 }
 if (!apiKey) {
