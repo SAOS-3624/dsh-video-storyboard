@@ -20,6 +20,8 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { serviceRoot } from './asr.js';
+
 const SHELL_EXE = 'cmd.exe';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -62,9 +64,13 @@ export function lifecycleConfig(config = {}) {
   };
 }
 
-/** 端点是否已经在应答（/health 不通就退到 /v1/models，兼容不支持 /health 的服务） */
+/**
+ * 端点是否已经在应答（/health 不通就退到 /v1/models，兼容不支持 /health 的服务）。
+ *
+ * 传入的是**完整转写端点**（含 `/audio/transcriptions`），先反推出服务根再探测。
+ */
 export async function probeEndpoint(baseUrl, { fetchImpl = fetch, timeoutMs = 1500, healthPath = '/health' } = {}) {
-  const root = String(baseUrl ?? '').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  const root = serviceRoot(baseUrl);
   if (!root) return false;
   for (const path of [healthPath, '/v1/models']) {
     const ctrl = new AbortController();
@@ -90,7 +96,7 @@ export async function probeEndpoint(baseUrl, { fetchImpl = fetch, timeoutMs = 15
  * 服务若不支持这个端点（返回 404），调用方再退回按端口杀。
  */
 export async function stopViaHttp(baseUrl, { fetchImpl = fetch, timeoutMs = 3000 } = {}) {
-  const root = String(baseUrl ?? '').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  const root = serviceRoot(baseUrl);
   if (!root) return false;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -104,10 +110,10 @@ export async function stopViaHttp(baseUrl, { fetchImpl = fetch, timeoutMs = 3000
   }
 }
 
-/** 从 baseUrl 里抠出端口（默认 80/443） */
+/** 从完整端点里抠出端口（端口与路径无关；默认 80/443） */
 export function portOf(baseUrl) {
   try {
-    const u = new URL(String(baseUrl).replace(/\/v1\/?$/, ''));
+    const u = new URL(String(baseUrl));
     return Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
   } catch {
     return 8000;

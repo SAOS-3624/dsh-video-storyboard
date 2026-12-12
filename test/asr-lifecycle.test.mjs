@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { __resetLifecycle, ensureAsr, isOwned, keepAlive, lifecycleConfig, portOf, probeEndpoint, scheduleStop, stopViaHttp } from '../src/storyboard/asr-lifecycle.js';
+import { serviceRoot } from '../src/storyboard/asr.js';
+
+test('serviceRoot: 从完整端点（或旧的 /v1 配置）反推服务根', () => {
+  assert.equal(serviceRoot('http://127.0.0.1:8000/v1/audio/transcriptions'), 'http://127.0.0.1:8000');
+  assert.equal(serviceRoot('http://127.0.0.1:8000/audio/transcriptions/'), 'http://127.0.0.1:8000');
+  assert.equal(serviceRoot('https://api.siliconflow.cn/v1'), 'https://api.siliconflow.cn');
+  assert.equal(serviceRoot(''), '');
+});
 
 test('lifecycleConfig: 没配 manage.start 就不托管', () => {
   assert.equal(lifecycleConfig({}), null);
@@ -18,20 +26,20 @@ test('probeEndpoint: /health 不通时退到 /v1/models', async () => {
     if (url.endsWith('/health')) throw new Error('ECONNREFUSED');
     return { ok: true };
   };
-  assert.equal(await probeEndpoint('http://127.0.0.1:8000/v1', { fetchImpl: fake }), true);
+  assert.equal(await probeEndpoint('http://127.0.0.1:8000/v1/audio/transcriptions', { fetchImpl: fake }), true);
   assert.deepEqual(calls, ['http://127.0.0.1:8000/health', 'http://127.0.0.1:8000/v1/models']);
 });
 
 test('probeEndpoint: 两个都不通就是不可用', async () => {
   const fake = async () => { throw new Error('down'); };
-  assert.equal(await probeEndpoint('http://127.0.0.1:8000/v1', { fetchImpl: fake }), false);
+  assert.equal(await probeEndpoint('http://127.0.0.1:8000/v1/audio/transcriptions', { fetchImpl: fake }), false);
 });
 
 test('ensureAsr: 端点已经在跑 → 不启动、不算自己拥有', async () => {
   __resetLifecycle();
   let spawned = 0;
   const r = await ensureAsr({
-    baseUrl: 'http://127.0.0.1:8000/v1',
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
     config: { manage: { start: 'x.cmd' } },
     fetchImpl: async () => ({ ok: true }),
     spawnImpl: () => { spawned += 1; return { pid: 1, unref() {} }; },
@@ -45,7 +53,7 @@ test('ensureAsr: 端点死了 → 启动，并在 ready 后返回 owned=true', a
   let spawned = 0;
   let alive = false;
   const r = await ensureAsr({
-    baseUrl: 'http://127.0.0.1:8000/v1',
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
     config: { manage: { start: 'x.cmd', waitMs: 5000 } },
     fetchImpl: async () => { if (!alive) throw new Error('down'); return { ok: true }; },
     spawnImpl: () => { spawned += 1; alive = true; return { pid: 4242, unref() {} }; },
@@ -81,17 +89,17 @@ test('scheduleStop: 到点才停；中途 keepAlive 会取消', async () => {
 });
 
 test('portOf: 从 baseUrl 抠端口，没有端口用协议默认', () => {
-  assert.equal(portOf('http://127.0.0.1:8000/v1'), 8000);
-  assert.equal(portOf('http://example.com/v1'), 80);
-  assert.equal(portOf('https://example.com/v1'), 443);
+  assert.equal(portOf('http://127.0.0.1:8000/v1/audio/transcriptions'), 8000);
+  assert.equal(portOf('http://example.com/v1/audio/transcriptions'), 80);
+  assert.equal(portOf('https://example.com/v1/audio/transcriptions'), 443);
 });
 
 test('stopViaHttp: 服务支持 /shutdown 时返回 true，拒绝时返回 false', async () => {
-  const ok = await stopViaHttp('http://127.0.0.1:8000/v1', { fetchImpl: async () => ({ ok: true }) });
+  const ok = await stopViaHttp('http://127.0.0.1:8000/v1/audio/transcriptions', { fetchImpl: async () => ({ ok: true }) });
   assert.equal(ok, true);
-  const bad = await stopViaHttp('http://127.0.0.1:8000/v1', { fetchImpl: async () => ({ ok: false }) });
+  const bad = await stopViaHttp('http://127.0.0.1:8000/v1/audio/transcriptions', { fetchImpl: async () => ({ ok: false }) });
   assert.equal(bad, false);
-  const dead = await stopViaHttp('http://127.0.0.1:8000/v1', { fetchImpl: async () => { throw new Error('down'); } });
+  const dead = await stopViaHttp('http://127.0.0.1:8000/v1/audio/transcriptions', { fetchImpl: async () => { throw new Error('down'); } });
   assert.equal(dead, false);
 });
 
@@ -101,7 +109,7 @@ test('isOwned: 只有我们拉起的实例才算自己拥有', async () => {
 
   let n = 0;
   await ensureAsr({
-    baseUrl: 'http://127.0.0.1:8000/v1',
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
     config: { manage: { start: 'x.cmd', waitMs: 3000 } },
     // probeEndpoint 会先试 /health 再试 /v1/models，所以前两次都失败才算端点没起
     fetchImpl: async () => { n += 1; if (n <= 2) throw new Error('down'); return { ok: true }; },
@@ -111,7 +119,7 @@ test('isOwned: 只有我们拉起的实例才算自己拥有', async () => {
 
   __resetLifecycle();
   await ensureAsr({
-    baseUrl: 'http://127.0.0.1:8000/v1',
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
     config: { manage: { start: 'x.cmd' } },
     fetchImpl: async () => ({ ok: true }),
     spawnImpl: () => { throw new Error('should not spawn'); },
@@ -131,7 +139,7 @@ test('ensureAsr: 数组形式按 [exe, ...args] 起进程，且隐藏窗口', as
   const calls = [];
   let n = 0;
   await ensureAsr({
-    baseUrl: 'http://127.0.0.1:8000/v1',
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
     config: { manage: { start: ['C:/py.exe', 'srv.py'], waitMs: 3000 } },
     fetchImpl: async () => { n += 1; if (n <= 2) throw new Error('down'); return { ok: true }; },
     spawnImpl: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { pid: 99, unref() {} }; },

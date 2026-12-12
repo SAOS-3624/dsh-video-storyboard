@@ -15,7 +15,7 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 
 import { DEFAULT_FFMPEG, DEFAULT_FFPROBE, mediaCandidates } from '../src/storyboard/binaries.js';
-import { canTranscribe, describeAsrTarget, resolveAsrConfig } from '../src/storyboard/asr.js';
+import { canTranscribe, describeAsrTarget, resolveAsrConfig, serviceRoot } from '../src/storyboard/asr.js';
 import { ensureAsr, lifecycleConfig } from '../src/storyboard/asr-lifecycle.js';
 import { mediaDir } from '../src/storyboard/media-store.js';
 import { discoverYtdlp } from '../src/storyboard/ytdlp.js';
@@ -88,7 +88,8 @@ const cfg = resolveAsrConfig();
 console.log(`     目标：${describeAsrTarget()}`);
 if (canTranscribe(cfg)) {
   // 本机服务不需要 key，但要能连上；云端要 key，也顺手探一下
-  const probeUrl = `${cfg.baseUrl.replace(/\/+$/, '')}/models`;
+  // baseUrl 是完整转写端点，探活要退回到服务根的 /v1/models
+  const probeUrl = `${serviceRoot(cfg.baseUrl)}/v1/models`;
   const reachable = await fetch(probeUrl, { signal: AbortSignal.timeout(3000) })
     .then((r) => r.ok || r.status < 500).catch(() => false);
   if (reachable) ok('ASR 端点可达，会自动转写');
@@ -108,15 +109,15 @@ if (canTranscribe(cfg)) {
   } else {
     warn(`连不上 ${probeUrl}（3 秒超时）`);
     console.log('     → 本机服务没起来？先启动它（例如 D:\\asr-local\\start-asr.cmd）');
-    console.log('       远端服务：检查 ~/.dsh/asr.json 里的 baseUrl');
+    console.log('       远端服务：检查 ~/.dsh/asr.json 里的 baseUrl（要写完整端点，含 /audio/transcriptions）');
   }
 } else {
   warn('没有可用的 ASR：视频**能出图**，但清单里没有台词（"听不见声音"就是这个）');
   console.log('     → 二选一：');
   console.log('       ① 本机服务（免费、不联网）：装 funasr 后跑起来，在 ~/.dsh/asr.json 写');
-  console.log('          { "baseUrl": "http://127.0.0.1:8000/v1" }');
+  console.log('          { "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions" }');
   console.log('       ② 云端（要 key）：在 ~/.dsh/asr.json 写');
-  console.log('          { "key": "sk-...", "baseUrl": "https://api.siliconflow.cn/v1",');
+  console.log('          { "key": "sk-...", "baseUrl": "https://api.siliconflow.cn/v1/audio/transcriptions",');
   console.log('            "model": "FunAudioLLM/SenseVoiceSmall" }');
   console.log('       改完不用重启（0.5.0 起按文件 mtime 热加载）');
 }

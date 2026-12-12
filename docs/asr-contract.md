@@ -5,8 +5,11 @@ local FunASR/SenseVoice server, SiliconFlow, whisper-server or speaches all work
 
 ## Request
 
+`DSH_ASR_BASE_URL` is the **complete endpoint URL** — it already includes `/audio/transcriptions`.
+The client POSTs to it as-is and appends no path.
+
 ```
-POST {DSH_ASR_BASE_URL}/audio/transcriptions
+POST {DSH_ASR_BASE_URL}
 Authorization: Bearer {DSH_ASR_KEY}
 Content-Type: multipart/form-data
 
@@ -88,7 +91,7 @@ Config resolution order: **env vars → `$DSH_HOME/asr.json` → built-in defaul
 
 ```json
 // C:\Users\<you>\.dsh\asr.json
-{ "baseUrl": "http://127.0.0.1:8000/v1", "key": "dummy-key", "language": "zh" }
+{ "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions", "key": "dummy-key", "language": "zh" }
 ```
 
 The file path exists because a Windows DSH host process often cannot see user environment variables

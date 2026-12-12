@@ -20,20 +20,20 @@ test('settings: ASR 写入、key 不回显、关闭后 canTranscribe 为 false',
   const env = envOf(dir);
   const saved = writeAsrSettings({
     enabled: false,
-    baseUrl: 'http://127.0.0.1:9999/v1',
+    baseUrl: 'http://127.0.0.1:9999/v1/audio/transcriptions',
     model: 'local-model',
     language: 'ja',
     key: 'secret-key',
   }, env);
   assert.equal(saved.enabled, false);
-  assert.equal(saved.baseUrl, 'http://127.0.0.1:9999/v1');
+  assert.equal(saved.baseUrl, 'http://127.0.0.1:9999/v1/audio/transcriptions');
   assert.equal(saved.hasKey, true);
   assert.equal(readAsrSettings({ ...env, DSH_ASR_ENABLED: '0' }).enabled, false, '环境变量关闭也要反映到页面');
   assert.equal(Object.hasOwn(saved, 'key'), false, 'API 状态不能带 key');
   const raw = JSON.parse(readFileSync(join(dir, 'asr.json'), 'utf8'));
   assert.equal(raw.key, 'secret-key');
-  assert.equal(canTranscribe({ enabled: false, baseUrl: 'http://127.0.0.1:9999/v1', keyEnv: 'NOPE' }), false);
-  assert.equal(canTranscribe({ enabled: true, baseUrl: 'http://127.0.0.1:9999/v1', keyEnv: 'NOPE' }), true);
+  assert.equal(canTranscribe({ enabled: false, baseUrl: 'http://127.0.0.1:9999/v1/audio/transcriptions', keyEnv: 'NOPE' }), false);
+  assert.equal(canTranscribe({ enabled: true, baseUrl: 'http://127.0.0.1:9999/v1/audio/transcriptions', keyEnv: 'NOPE' }), true);
 
   const cleared = writeAsrSettings({ clearKey: true }, env);
   assert.equal(cleared.hasKey, false);
@@ -43,7 +43,7 @@ test('settings: ASR 写入、key 不回显、关闭后 canTranscribe 为 false',
 test('settings: 空 baseUrl 清回默认，非法 URL 拒绝写入', () => {
   const dir = home();
   const env = envOf(dir);
-  writeAsrSettings({ baseUrl: 'https://example.com/v1' }, env);
+  writeAsrSettings({ baseUrl: 'https://example.com/v1/audio/transcriptions' }, env);
   const blank = writeAsrSettings({ baseUrl: '' }, env);
   assert.equal(blank.baseUrl, '');
   assert.throws(() => writeAsrSettings({ baseUrl: 'ftp://example.com' }, env), /http\/https/);
@@ -176,7 +176,7 @@ test('settings server: 页面 token、API token、保存后不回显 key', async
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      asr: { enabled: true, baseUrl: 'http://127.0.0.1:9999/v1', key: 'secret' },
+      asr: { enabled: true, baseUrl: 'http://127.0.0.1:9999/v1/audio/transcriptions', key: 'secret' },
       video: { browserPort: 9333, cookies: 'C:\\tmp\\cookies.txt', storyboardAuto: false },
     }),
   });
