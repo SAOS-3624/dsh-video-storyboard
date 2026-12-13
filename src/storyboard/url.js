@@ -170,8 +170,14 @@ export function assertFetchableUrl(raw) {
  * 残留风险（已写进 SECURITY.md）：DNS rebinding（解析时公网、连接时内网）和 yt-dlp
  * 自己跟随的 30x 跳转，本层看不到。要彻底堵得在连接层过滤，成本远大于收益。
  */
-export async function assertFetchableUrlResolved(raw, { lookup } = {}) {
+export async function assertFetchableUrlResolved(raw, { lookup, env = process.env } = {}) {
   const value = assertFetchableUrl(raw);
+  /**
+   * Clash/Mihomo/Surge/sing-box 的 fake-ip 默认段是 198.18.0.0/15；`dns.lookup()`
+   * 对任意公网域名都返回这个假地址，解析层守卫会把所有链接误判成内网。
+   * 字面量检查仍然保留；这个开关只跳过“解析结果”那一层，默认关闭。
+   */
+  if (env.DSH_VIDEO_ALLOW_PRIVATE_HOSTS === '1') return value;
   const { hostname } = new URL(value);
   const host = normalizeHost(hostname);
   if (isPrivateAddress(host)) return value;
