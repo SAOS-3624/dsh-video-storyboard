@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "video-storyboard": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/bin/mcp-server.mjs"]
+    }
+  }
+}

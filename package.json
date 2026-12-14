@@ -83,6 +83,7 @@
     "./python": "./src/storyboard/python.js",
     "./browser-time": "./src/storyboard/browser-time.js",
     "./transcript-pass": "./src/storyboard/transcript-pass.js",
+    "./mcp": "./src/mcp/server.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
@@ -91,7 +92,8 @@
     "dsh-video-probe": "bin/probe.mjs",
     "dsh-video-storyboard": "bin/storyboard.mjs",
     "dsh-video-doctor": "bin/doctor.mjs",
-    "dsh-shadow-report": "bin/shadow-report.mjs"
+    "dsh-shadow-report": "bin/shadow-report.mjs",
+    "dsh-video-mcp": "bin/mcp-server.mjs"
   },
   "files": [
     "src",
@@ -102,6 +104,9 @@
     "locale",
     "cordis.patch.yml",
     "dsh.plugin.json",
+    "plugin.json",
+    "mcp_config.json",
+    "skills",
     "README.md",
     "README.zh.md",
     "CHANGELOG.md",
