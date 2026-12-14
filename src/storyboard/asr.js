@@ -100,6 +100,24 @@ export function serviceRoot(baseUrl) {
     .replace(/\/+$/, '');
 }
 
+/**
+ * 把用户填的 `baseUrl` 归一成**真正要 POST 的转写端点**。
+ *
+ * 0.9.0 起 `baseUrl` 的语义是"完整端点"，但老配置里它一直是"base"：
+ * `https://api.siliconflow.cn/v1`、`http://127.0.0.1:8000/v1` 这种写法到处都是
+ * （README 旧示例、`setx DSH_ASR_BASE_URL` 的历史值、别人的博客）。
+ * 直接改语义会让这些配置**静默变坏** —— POST 打到 `/v1` 不报错，只 404 或等到超时，
+ * 看起来像"ASR 突然不工作了"。所以这里在边界上兼容两种写法：
+ *
+ *   - 已经以 `/audio/transcriptions` 结尾 → 原样用；
+ *   - 否则按旧拼法补上（和 0.8.x 行为一致）。
+ */
+export function transcribeEndpoint(baseUrl) {
+  const root = String(baseUrl ?? '').replace(/\/+$/, '');
+  if (!root) return '';
+  return /\/audio\/transcriptions$/i.test(root) ? root : `${root}/audio/transcriptions`;
+}
+
 /** 云端（非本机）且没给 key —— 这一种情况才必然跳过。`transcribe()` 的门就是这一句。 */
 export function needsCloudKey(baseUrl, key) {
   return !key && !isLoopback(baseUrl);
@@ -256,8 +274,8 @@ export async function extractSubtitleTrack({ input, ffmpegPath = DEFAULT_FFMPEG,
 /**
  * 调 OpenAI 兼容的转写接口。
  *
- * `baseUrl` 是**完整端点**（例如 `http://127.0.0.1:8000/v1/audio/transcriptions`），
- * 直接作为 POST 目标，不再追加任何路径。
+ * `baseUrl` 是**完整端点**（例如 `http://127.0.0.1:8000/v1/audio/transcriptions`）。
+ * 老配置只写到 `/v1` 的情况由 `transcribeEndpoint()` 在边界上补齐，两种写法都能跑。
  *
  * @returns {Promise<{segments:Array<{from:number,to:number,text:string}>, model:string, language?:string}|null>}
  */
@@ -294,7 +312,7 @@ export async function transcribe({
   if (hotwords) form.append('hotword', hotwords);
   if (language) form.append('language', language);
 
-  const res = await fetch(`${baseUrl.replace(/\/$/, '')}`, {
+  const res = await fetch(transcribeEndpoint(baseUrl), {
     method: 'POST',
     headers: key ? { Authorization: `Bearer ${key}` } : {},
     body: form,

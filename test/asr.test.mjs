@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { isLoopback,
-  alignCells, asrBackendId, CELL_BREAK_GAP, chunkWindows, mergeSegments, shortStamp, transcribeLong,
+  alignCells, asrBackendId, CELL_BREAK_GAP, chunkWindows, mergeSegments, shortStamp,
+  transcribeEndpoint, transcribeLong, serviceRoot,
 } from '../src/storyboard/asr.js';
 
 /* ---------------------------------------------------------------- 空结果的诚实度 */
@@ -130,4 +131,28 @@ test('asrBackendId: 热词 / 语言 / 模型任一变化，键就必须变', () 
     '语言不同不能共用缓存');
   assert.notEqual(asrBackendId(base), asrBackendId({ ...base, model: 'm2' }));
   assert.equal(asrBackendId(base), asrBackendId({ ...base }));
+});
+
+/* ---------------------------------------------------------------- 端点语义兼容（#105 后续） */
+
+test('transcribeEndpoint: 老配置（只写到 /v1）仍按旧拼法补全，不会静默打到 /v1', () => {
+  assert.equal(transcribeEndpoint('https://api.siliconflow.cn/v1'),
+    'https://api.siliconflow.cn/v1/audio/transcriptions');
+  assert.equal(transcribeEndpoint('http://127.0.0.1:8000/v1/'),
+    'http://127.0.0.1:8000/v1/audio/transcriptions');
+  assert.equal(transcribeEndpoint('http://127.0.0.1:8000'),
+    'http://127.0.0.1:8000/audio/transcriptions');
+});
+
+test('transcribeEndpoint: 已经是完整端点就不重复拼', () => {
+  assert.equal(transcribeEndpoint('http://127.0.0.1:8000/v1/audio/transcriptions'),
+    'http://127.0.0.1:8000/v1/audio/transcriptions');
+  assert.equal(transcribeEndpoint('http://127.0.0.1:8000/v1/Audio/Transcriptions/'),
+    'http://127.0.0.1:8000/v1/Audio/Transcriptions');
+  assert.equal(transcribeEndpoint(''), '');
+});
+
+test('serviceRoot: 两种写法反推出同一个服务根', () => {
+  assert.equal(serviceRoot('http://127.0.0.1:8000/v1/audio/transcriptions'), 'http://127.0.0.1:8000');
+  assert.equal(serviceRoot('http://127.0.0.1:8000/v1'), 'http://127.0.0.1:8000');
 });
