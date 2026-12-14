@@ -240,7 +240,7 @@ node bin/storyboard.mjs film.mp4 --batch 300 --out film.png
 ```json
 // C:\Users\<你>\.dsh\asr.json
 {
-  "baseUrl": "http://127.0.0.1:8000/v1",
+  "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions",
   "key": "local",
   "language": "zh",
   "terms": { "绘插": "彗差", "巴与怪": "八羽怪" }

@@ -150,7 +150,7 @@ pip install funasr modelscope
 
 ```json
 {
-  "baseUrl": "http://127.0.0.1:8000/v1",
+  "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions",
   "key": "local",
   "model": "paraformer-zh",
   "language": "zh"
@@ -165,7 +165,7 @@ pip install funasr modelscope
 
 ```json
 {
-  "baseUrl": "https://api.openai.com/v1",
+  "baseUrl": "https://api.openai.com/v1/audio/transcriptions",
   "key": "sk-...",
   "model": "whisper-1"
 }

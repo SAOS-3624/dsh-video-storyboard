@@ -392,7 +392,7 @@ video_storyboard({ input: "D:/video/xxx.mp4" })
 
 ```json
 {
-  "baseUrl": "http://127.0.0.1:8000/v1",
+  "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions",
   "model": "paraformer-zh-2024-03-09",
   "language": "zh",
   "hotwords": "像差 焦段 光圈",
@@ -429,11 +429,13 @@ POST /shutdown      → 返回后退出（不支持也行，插件会退回杀�
 POST /v1/audio/transcriptions   → OpenAI 兼容，返回 verbose_json
 ```
 
+`baseUrl` 要填这个接口的**完整地址**（含 `/audio/transcriptions`），插件不会自动补路径。
+
 ### 配置 B：云端服务（有 key 就行，任何 OpenAI 兼容）
 
 ```json
 {
-  "baseUrl": "https://api.siliconflow.cn/v1",
+  "baseUrl": "https://api.siliconflow.cn/v1/audio/transcriptions",
   "key": "sk-...",
   "model": "FunAudioLLM/SenseVoiceSmall",
   "language": "zh"
@@ -443,17 +445,17 @@ POST /v1/audio/transcriptions   → OpenAI 兼容，返回 verbose_json
 换成 OpenAI：
 
 ```json
-{ "baseUrl": "https://api.openai.com/v1", "key": "sk-...", "model": "whisper-1" }
+{ "baseUrl": "https://api.openai.com/v1/audio/transcriptions", "key": "sk-...", "model": "whisper-1" }
 ```
 
-便宜的选择（自己按需改）：
+便宜的选择（自己按需改；`baseUrl` 要写到**完整端点**，含 `/audio/transcriptions`）：
 
 | 服务 | baseUrl | model 示例 |
 |---|---|---|
-| SiliconFlow | `https://api.siliconflow.cn/v1` | `FunAudioLLM/SenseVoiceSmall` |
-| OpenAI | `https://api.openai.com/v1` | `whisper-1` |
-| 阿里云百炼 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `paraformer-v2` |
-| Groq | `https://api.groq.com/openai/v1` | `whisper-large-v3-turbo` |
+| SiliconFlow | `https://api.siliconflow.cn/v1/audio/transcriptions` | `FunAudioLLM/SenseVoiceSmall` |
+| OpenAI | `https://api.openai.com/v1/audio/transcriptions` | `whisper-1` |
+| 阿里云百炼 | `https://dashscope.aliyuncs.com/compatible-mode/v1/audio/transcriptions` | `paraformer-v2` |
+| Groq | `https://api.groq.com/openai/v1/audio/transcriptions` | `whisper-large-v3-turbo` |
 
 **云端不填 key 会直接跳过 ASR**（不会报错，清单写 `transcript: none`）。
 

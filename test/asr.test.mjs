@@ -9,7 +9,7 @@ import { isLoopback,
 
 test('transcribeLong: 没配 key 时返回 null（而不是空壳对象）', async () => {
   const long = await transcribeLong({
-    input: 'nope.mp4', start: 0, end: 300, apiKey: null, baseUrl: 'https://api.example.com/v1',
+    input: 'nope.mp4', start: 0, end: 300, apiKey: null, baseUrl: 'https://api.example.com/v1/audio/transcriptions',
   });
   assert.equal(long, null, '多窗口、每段都拿不到 key → 整段应该是 null');
 });
@@ -111,10 +111,10 @@ test('alignCells: 没有台词命中时，text 为空且 broken 不为真', () =
 });
 
 test('isLoopback: 本机服务不需要 key', () => {
-  assert.equal(isLoopback('http://127.0.0.1:8000/v1'), true);
-  assert.equal(isLoopback('http://localhost:8000/v1'), true);
-  assert.equal(isLoopback('http://[::1]:8000/v1'), true);
-  assert.equal(isLoopback('https://api.siliconflow.cn/v1'), false);
+  assert.equal(isLoopback('http://127.0.0.1:8000/v1/audio/transcriptions'), true);
+  assert.equal(isLoopback('http://localhost:8000/v1/audio/transcriptions'), true);
+  assert.equal(isLoopback('http://[::1]:8000/v1/audio/transcriptions'), true);
+  assert.equal(isLoopback('https://api.siliconflow.cn/v1/audio/transcriptions'), false);
   assert.equal(isLoopback('not a url'), false);
 });
 
@@ -122,7 +122,7 @@ test('isLoopback: 本机服务不需要 key', () => {
 /* ---------------------------------------------------------------- 缓存身份（issue #38） */
 
 test('asrBackendId: 热词 / 语言 / 模型任一变化，键就必须变', () => {
-  const base = { baseUrl: 'http://127.0.0.1:8000/v1', model: 'm', language: 'zh', maxChunk: 45, hotwords: '' };
+  const base = { baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions', model: 'm', language: 'zh', maxChunk: 45, hotwords: '' };
   assert.match(asrBackendId(base), /^asr2\|/, '前缀 = 2 才会让 0.5.3 的旧缓存自然作废');
   assert.notEqual(asrBackendId(base), asrBackendId({ ...base, hotwords: '位错 滑移' }),
     '热词不同不能共用缓存');

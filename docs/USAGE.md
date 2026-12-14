@@ -206,7 +206,7 @@ Env vars, or a file (a desktop host may not inherit your `setx`):
 ```json
 // C:\Users\<you>\.dsh\asr.json
 {
-  "baseUrl": "http://127.0.0.1:8000/v1",
+  "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions",
   "key": "local",
   "language": "zh",
   "terms": { "绘插": "彗差" }

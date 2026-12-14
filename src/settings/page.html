@@ -44,8 +44,8 @@ code{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;background:var
       <span class="hint">关闭后只读内嵌字幕；不会为了转写去下载音频。</span>
     </label>
     <label class="field">Base URL
-      <input id="baseUrl" type="text" placeholder="http://127.0.0.1:8000/v1">
-      <span class="hint">OpenAI 兼容的 /audio/transcriptions 端点；留空用内置默认。</span>
+      <input id="baseUrl" type="text" placeholder="http://127.0.0.1:8000/v1/audio/transcriptions">
+      <span class="hint">OpenAI 兼容的完整端点（含 /audio/transcriptions）；留空用内置默认。</span>
     </label>
     <label class="field">模型
       <input id="model" type="text" placeholder="FunAudioLLM/SenseVoiceSmall">

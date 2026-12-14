@@ -30,7 +30,7 @@ D:/asr/                          # 语音服务目录（任意位置，建议独
 
 ```json
 {
-  "baseUrl": "http://127.0.0.1:8000/v1",
+  "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions",
   "model": "paraformer-zh-2024-03-09",
   "language": "zh",
   "manage": {
@@ -43,7 +43,7 @@ D:/asr/                          # 语音服务目录（任意位置，建议独
 
 | 字段 | 说明 |
 |---|---|
-| `baseUrl` | 指到**本机**（`127.0.0.1` / `localhost` / `[::1]`）时**不需要 key** |
+| `baseUrl` | **完整转写端点**（含 `/audio/transcriptions`）。指到**本机**（`127.0.0.1` / `localhost` / `[::1]`）时**不需要 key** |
 | `manage.start` | 数组最稳：`[解释器, 脚本]`。写成 `.py` 也会自动补解释器；写成 `.cmd` 能跑但会闪黑框 |
 | `manage.idleMs` | 最后一次运行结束后多久请服务退出。sherpa 冷启动 5 秒 → 设 **5000** 就够 |
 | `manage.waitMs` | 等它 ready 的上限。模型首次加载约 2 秒，60 秒很宽松 |
@@ -195,11 +195,13 @@ POST /v1/audio/transcriptions   → OpenAI 兼容，返回 verbose_json
 POST /shutdown                  → 返回后退出（不支持也行，插件会退回杀进程）
 ```
 
+`baseUrl` / `DSH_ASR_BASE_URL` 要填这里的**完整请求地址**（含 `/audio/transcriptions`），插件不会自动补路径。
+
 ### 7.1 服务端从哪来（三选一）
 
 | 做法 | 适合 | 说明 |
 |---|---|---|
-| 现成的 OpenAI 兼容服务 | 大多数人 | 例如自建 funasr-server / speaches，或任何支持 `/v1/audio/transcriptions` 的服务。`baseUrl` 指过去即可，**本机地址不需要 key** |
+| 现成的 OpenAI 兼容服务 | 大多数人 | 例如自建 funasr-server / speaches，或任何支持 `/v1/audio/transcriptions` 的服务。`baseUrl` 填**完整端点**（如 `http://127.0.0.1:8000/v1/audio/transcriptions`），**本机地址不需要 key** |
 | 云端 API | 不想在本机跑模型 | 配 `DSH_ASR_KEY`；中文效果取决于模型 |
 | 自己写（我们就是这种） | 要完全离线、要 VAD+标点自己控 | 按 §7 的契约 + [`asr-contract.md`](./asr-contract.md) 实现，约 300 行 |
 

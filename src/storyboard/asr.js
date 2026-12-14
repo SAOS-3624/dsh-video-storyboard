@@ -2,7 +2,8 @@
  * asr.js — 台词层。三级降级（学 dsh-video-lens 的"additive"原则）：
  *
  *   1. 视频自带字幕轨 → 直接抽（零成本、最准）
- *   2. 用户配置了 OpenAI 兼容的 /audio/transcriptions → 调它（默认 SenseVoiceSmall）
+ *   2. 用户配置了 OpenAI 兼容的转写端点 → 调它（默认 SiliconFlow 的 SenseVoiceSmall）
+ *      注意：`baseUrl` 就是**完整端点**（含 `/audio/transcriptions`），这里不再拼接路径
  *   3. 都没有 → 返回 null，**绝不让整个分镜失败**
  *
  * 注意：ASR 只解释"人说了什么"，对纯音乐无能为力，也可能对音乐段落产生幻觉歌词。
@@ -24,7 +25,9 @@ const run = promisify(execFile);
  * （实测 `ops_bash` 子进程继承了宿主的 DSH_* 变量，唯独没有这两个）。所以再给一条
  * 不依赖 env 的路 —— 读 $DSH_HOME/asr.json：
  *
- *   { "baseUrl": "http://127.0.0.1:8000/v1", "key": "local-key", "model": "...", "language": "zh" }
+ *   { "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions", "key": "local-key", "model": "...", "language": "zh" }
+ *
+ * `baseUrl` 是**完整端点**：代码直接往它发 POST，不再补 `/audio/transcriptions`。
  *
  * 优先级：环境变量 > $DSH_HOME/asr.json > 内置默认（SiliconFlow）。
  */
@@ -59,9 +62,9 @@ function readConfigFile(env) {
  * @returns {{baseUrl:string, model:string, keyEnv:string, language:string, fileKey?:string, source:'env'|'file'|'default', configPath?:string}}
  */
 /**
- * env 里的值可能带着引号。真实事故：Windows 上 `setx DSH_ASR_BASE_URL "http://127.0.0.1:8000/v1"`
- * 经过某些 shell 转发后，注册表里存的是 `"http://127.0.0.1:8000/v1"`（**引号是值的一部分**），
- * 于是 `fetch('"http://..."' + '/audio/transcriptions')` 直接
+ * env 里的值可能带着引号。真实事故：Windows 上 `setx DSH_ASR_BASE_URL "http://127.0.0.1:8000/v1/audio/transcriptions"`
+ * 经过某些 shell 转发后，注册表里存的是 `"http://127.0.0.1:8000/v1/audio/transcriptions"`（**引号是值的一部分**），
+ * 于是 `fetch('"http://.../audio/transcriptions"')` 直接
  * `ERR_INVALID_URL: Invalid URL`。这种错误看起来像"配置没生效"，其实是配置生效了但值坏了一点点。
  * 所以读 env 时统一剥掉首尾成对的引号与空白。
  */
@@ -80,6 +83,21 @@ export function cleanEnvValue(v) {
   const t = v.trim();
   if (t.length >= 2 && /^(["']).*\1$/.test(t)) return t.slice(1, -1).trim();
   return t;
+}
+
+/**
+ * 从**完整端点**反推服务根地址（只用于 `/health`、`/shutdown`、`/models` 这类服务级路径）。
+ *
+ * `baseUrl` 现在就是请求 URL，所以探测前必须先剥掉 `/audio/transcriptions`；
+ * 再剥一层 `/v1`：本机 funasr / whisper.cpp 系列默认把健康检查挂在根上，
+ * 旧配置（baseUrl 只写到 `/v1`）也能继续工作。
+ */
+export function serviceRoot(baseUrl) {
+  return String(baseUrl ?? '')
+    .replace(/\/+$/, '')
+    .replace(/\/audio\/transcriptions$/i, '')
+    .replace(/\/v1$/i, '')
+    .replace(/\/+$/, '');
 }
 
 /** 云端（非本机）且没给 key —— 这一种情况才必然跳过。`transcribe()` 的门就是这一句。 */
@@ -122,7 +140,7 @@ export function resolveAsrConfig(env = process.env) {
   const enabled = env.DSH_ASR_ENABLED === '0' ? false : (file.enabled !== false);
   const resolved = {
     enabled,
-    baseUrl: envBaseUrl || file.baseUrl || 'https://api.siliconflow.cn/v1',
+    baseUrl: envBaseUrl || file.baseUrl || 'https://api.siliconflow.cn/v1/audio/transcriptions',
     model: envModel || file.model || 'FunAudioLLM/SenseVoiceSmall',
     keyEnv,
     language: envLanguage || file.language || 'zh',
@@ -237,6 +255,10 @@ export async function extractSubtitleTrack({ input, ffmpegPath = DEFAULT_FFMPEG,
 
 /**
  * 调 OpenAI 兼容的转写接口。
+ *
+ * `baseUrl` 是**完整端点**（例如 `http://127.0.0.1:8000/v1/audio/transcriptions`），
+ * 直接作为 POST 目标，不再追加任何路径。
+ *
  * @returns {Promise<{segments:Array<{from:number,to:number,text:string}>, model:string, language?:string}|null>}
  */
 export async function transcribe({
@@ -272,7 +294,7 @@ export async function transcribe({
   if (hotwords) form.append('hotword', hotwords);
   if (language) form.append('language', language);
 
-  const res = await fetch(`${baseUrl.replace(/\/$/, '')}/audio/transcriptions`, {
+  const res = await fetch(`${baseUrl.replace(/\/$/, '')}`, {
     method: 'POST',
     headers: key ? { Authorization: `Bearer ${key}` } : {},
     body: form,
