@@ -71,6 +71,25 @@ test('assertFetchableUrlResolved: 域名解析到内网也要拒（字面量看�
     'http://gone.example.com/a');
 });
 
+test('assertFetchableUrlResolved: fake-ip 环境可显式放行解析层，字面量私网仍拒', async () => {
+  // Clash/Mihomo 等把任意域名解析到 198.18/15 的 fake-ip；默认必须继续拒。
+  const fakeLookup = async () => [{ address: '198.18.0.221', family: 4 }];
+  await assert.rejects(
+    () => assertFetchableUrlResolved('http://video.example.com/a', { lookup: fakeLookup }),
+    /resolves to a private host/,
+  );
+  const env = { DSH_VIDEO_ALLOW_PRIVATE_HOSTS: '1' };
+  assert.equal(
+    await assertFetchableUrlResolved('http://video.example.com/a', { lookup: fakeLookup, env }),
+    'http://video.example.com/a',
+  );
+  // 开关只跳过解析层，字面量 127/10/169.254 不能被它放进来。
+  await assert.rejects(
+    () => assertFetchableUrlResolved('http://127.0.0.1/a', { lookup: fakeLookup, env }),
+    /private\/loopback/,
+  );
+});
+
 /**
  * `dns.lookup` 回来的 AAAA 原文是**带点**的（`::ffff:127.0.0.1`），不是 WHATWG 归一后的
  * `::ffff:7f00:1`。展开 `::` 时点分尾必须落在**最后两组** —— 放前面就解析成
