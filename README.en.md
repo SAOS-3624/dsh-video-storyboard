@@ -185,6 +185,7 @@ node --test                                          # 494 tests (needs ffmpeg)
 node bin/storyboard.mjs your-video.mp4 --strategy auto --text   # see exactly what the model would get
 node bin/storyboard.mjs your-video.mp4 --dry-run          # cost preview: cuts + images per policy, no render
 node bin/storyboard.mjs film.mp4 --batch 300              # long film: one png per 5-min window + a timeline.md
+node bin/storyboard.mjs film.mp4 --hotwords "沧野 苍野" --text   # bias ASR proper nouns; this run only, overrides asr.json
 node scripts/install-dev.mjs                         # mount into DSH, then restart DSH
 ```
 
@@ -346,6 +347,17 @@ reported in the text block:
 ```json
 { "baseUrl": "http://127.0.0.1:8000/v1/audio/transcriptions", "key": "local", "terms": { "绘插": "彗差", "巴与怪": "八羽怪" } }
 ```
+
+`hotwords` is the other knob: a **space-separated bias list** sent to the ASR backend as `initial_prompt`,
+so the name is not misheard in the first place. Same value from the `video_storyboard` tool's `hotwords:`,
+from `"hotwords": "..."` in `asr.json`, and from the CLI as `--hotwords`:
+
+```bash
+node bin/storyboard.mjs film.mp4 --hotwords "沧野 苍野 位错 滑移"   # this run only; overrides asr.json
+```
+
+Bare `--hotwords` (no value) is treated as "not given" — it falls back to `asr.json` and prints a warning,
+instead of shipping the string `"true"` as a hotword.
 
 ### Two tools, one pipeline
 

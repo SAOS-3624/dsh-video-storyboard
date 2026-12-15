@@ -216,6 +216,19 @@ Env vars, or a file (a desktop host may not inherit your `setx`):
 Precedence: **env > `$DSH_HOME/asr.json` > built-in default**. `terms` is a correction dictionary applied
 single-pass (longest match first); the replacement count is reported.
 
+`hotwords` is the other knob: a **space-separated bias list** sent to the ASR backend as
+`initial_prompt` — the same value the `video_storyboard` tool takes as `hotwords:`, the file as
+`"hotwords": "..."`, and the CLI as `--hotwords`. Where `terms` rewrites what the ASR already got wrong,
+`hotwords` stops it getting the name wrong at all:
+
+```bash
+node bin/storyboard.mjs film.mp4 --hotwords "沧野 苍野 位错 滑移"   # this run only; overrides asr.json
+```
+
+Only funasr-style backends have a hotword interface; sherpa's paraformer does not — put homophones in
+`terms` there. A subject-mismatched list is a *negative* bias, so prefer passing it per run over writing
+it into the global `asr.json`.
+
 Without any of it: embedded subtitles are used if present, otherwise the text layer is skipped and the
 sheet still renders.
 
@@ -266,3 +279,26 @@ node bin/scan-video.mjs film.mp4 9        # threshold tuning: cuts / scores / se
 node bin/scan-stats.mjs film.mp4          # score distribution (look before choosing a threshold)
 node bin/asr-check.mjs film.mp4 --from 100 --seconds 12   # verify the ASR path alone
 ```
+
+You can also run the subtitle-band detector on its own to see where it puts the band
+(`--lang` only decides which line is kept when a bilingual frame has to be cut down to one line;
+`subs` takes the probe count as its first argument):
+`python src/ocr_bridge.py detect probe1.jpg probe2.jpg --lang zh`.
+
+**How the band trades position against width.** The lower half wins: a wide (≥45 %) candidate is
+preferred only *inside* the lower half, and the detector falls back to the upper half only when the
+lower half has **no** candidate at all — so a clip whose subtitles sit at the top still works. The cost
+is a frame that has both a wide top banner and a narrow top subtitle: the banner is what gets selected
+(0.9.0 stitched the two into one tall band instead). For top subtitles, pass `band: [y0, y1]`
+explicitly, or use the loose mode below to read every piece of text on the frame.
+
+To read the small on-screen blocks as well (links, repo names, corner labels), use the loose mode of
+the same detector — it only drops things that clearly are not text, and skips the "does this look like
+a subtitle" criteria:
+
+```bash
+python src/ocr_bridge.py detect frame1.jpg frame2.jpg --loose
+```
+
+Proper-noun biasing (`--hotwords`) is documented in §7 — it only affects the ASR call, not the band
+detector; the CLI takes the same value as the tool's `hotwords:` and `asr.json`'s `"hotwords"`.

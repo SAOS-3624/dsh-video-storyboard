@@ -16,6 +16,10 @@ manifest*.json
 .tmp-probe-text/
 _probe/
 
+# Python 运行产物：import src/ocr_bridge.py 就会生成，不属于源码
+__pycache__/
+*.pyc
+
 # 凭证与本地配置：永远不要进仓库
 .secrets/
 cookies.txt
