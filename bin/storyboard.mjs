@@ -9,6 +9,7 @@
  *                                   [--threshold auto|15] [--scan-gap 0]
  *                                   [--transcript auto|off] [--detail low|med|high]
  *                                   [--out sheet.png] [--manifest m.json] [--plan 300] [--text]
+ *                                   [--hotwords "沧野 苍野"]
  */
 import { writeFile } from 'node:fs/promises';
 
@@ -21,7 +22,7 @@ import {
   DETAIL_CHARS, formatManifest, formatPlanPreview, formatTimeline, runStoryboard, saveStoryboards,
 } from '../src/storyboard/pipeline.js';
 import { boardGeometry } from '../src/storyboard/board.js';
-import { cliOcr, manifestFromCli, runOptionsFromCli } from '../src/storyboard/cli-options.js';
+import { cliHotwords, cliOcr, manifestFromCli, runOptionsFromCli } from '../src/storyboard/cli-options.js';
 
 const opt = parse(process.argv.slice(2), {
   frames: 0, 'max-frames': 0, 'max-sheets': 0, 'tier-map': null, from: 0, to: 0, threshold: 'auto',
@@ -33,6 +34,10 @@ const opt = parse(process.argv.slice(2), {
   batch: 0, detail: 'med',
   // scan-height 默认 0 = 按格子最大尺寸推（1 档整幅 800×450，720p 已是 2.5 倍超采样）
   cookies: null, 'allow-anonymous': false, 'scan-height': 0, 'zoom-height': 1080,
+  // 热词（ASR 偏置）：工具 schema 和 asr.json 早就有，唯独 CLI 一直没暴露。
+  // **必须写进这张表**，否则 _args.mjs:15 把它归到 $unknown，每条命令都多打一行
+  // "[warn] 未识别的参数：--hotwords（已忽略）" —— 明明生效了，却让人以为被丢了。
+  hotwords: undefined,
   'transcript-file': null, 'source-hash': false, quality: 'medium',
   // 阴影对照：两边都跑、只写日志（见 src/storyboard/shadow.js）。不给 --scene 就与以前完全一样
   scene: null, model: null, 'shadow-stride': 0, 'shadow-log': null,
@@ -44,6 +49,15 @@ if (opt.$unknown?.length) {
   console.error(`[warn] 未识别的参数：${opt.$unknown.map((k) => `--${k}`).join(' ')}（已忽略）。`
     + ' 0.6 起没有 --cells/--sheets/--need，改用 --frames N / --strategy auto|compact|standard|skim|full，'
     + '先加 --dry-run 可以只报代价不出图。');
+}
+/**
+ * 裸写 `--hotwords`（后面没跟值，或者只跟了空白）会被 `_args.mjs` 解析成 `true` /
+ * 空串，`cliHotwords()` 一律当"没给"处理 —— 于是这次运行**静默**回落到 asr.json 的热词。
+ * 不警告的话，用户会以为热词生效了，实际一个字都没传出去（和 0.6 的 --cells 是同一类坑）。
+ */
+if (opt.hotwords !== undefined && cliHotwords(opt) === undefined) {
+  console.error('[warn] --hotwords 需要一个空格分隔的词表（例：--hotwords "沧野 苍野"）；'
+    + '这次没给有效值，已按 asr.json 的热词跑。');
 }
 if (!input) {
   console.error('usage: node bin/storyboard.mjs <video-or-url> [--frames N] [--max-sheets N] [--from 0] [--to 300] ...');
@@ -119,6 +133,7 @@ if (batchStep > 0) {
       maxFrames: Number(opt.frames) || 96,
       strategy: opt.strategy ?? undefined,
       pick: String(opt.pick), burn: String(opt.burn), transcript: String(opt.transcript),
+      hotwords: cliHotwords(opt),
       ocr: cliOcr(opt),
       precomputed,
     });
