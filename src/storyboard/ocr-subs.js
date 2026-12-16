@@ -16,6 +16,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import { detectAndRead, OCR_MAX_ITEMS, ocrPython, shouldReplace } from './ocr.js';
+import { resolveAsrConfig } from './asr.js';
 
 const runFile = promisify(execFile);
 
@@ -100,7 +101,12 @@ export async function correctByOnScreenSubs({
     }
 
     // 一次 Python 调用做完 detect + read（省一次模型加载 ≈1.5s）
-    const res = await detectAndRead({ python, probes, targets: frames });
+    //
+    // `lang` 用 ASR 配置里的语言：双语硬字幕（中日/中英）两行宽度常常只差几个百分点，
+    // band 钳制要选一行时，不给提示就会按"最宽"选 —— 选到另一种语言，单行识别读出来的
+    // 是外语，`shouldReplace` 直接判 unrelated，等于这条校正白跑。语言本来就是用户配好的。
+    const lang = resolveAsrConfig().language;
+    const res = await detectAndRead({ python, probes, targets: frames, lang });
     // 失败原因要原样传出去：`detect-failed` 曾经同时代表"脚本不存在""超时""检测真失败"，
     // 于是"ocr_bridge.py 路径拼错"藏了一整个版本（#39）。
     if (!res.ok) return { status: 'failed', reason: res.kind, detail: res.message };

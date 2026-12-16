@@ -83,6 +83,19 @@ export async function ocrPython({ config, env = process.env } = {}) {
 }
 
 /**
+ * 桥接脚本的参数表：`<mode> <images...>`，可选地在**末尾**追加 `--lang <语言>`。
+ *
+ * 顺序很要紧：`subs` 模式的首参是"探针张数"（一个数字），桥接脚本靠 `imgs[0].isdigit()`
+ * 分辨它。开关一律用 `--` 前缀被摘掉，所以放末尾既不影响首参，也不依赖位置解析。
+ * 单独抽出来是为了能单测（agent 侧不需要真的起一个 python）。
+ */
+export function bridgeArgs({ mode, images, lang = null }) {
+  const argv = [mode, ...images];
+  if (lang) argv.push('--lang', String(lang));
+  return argv;
+}
+
+/**
  * 跑一次桥接脚本。**失败必须说出原因**，不能一律返回 null。
  *
  * issue #39 的教训：原来 `if (err) return resolve(null)` 把"脚本不存在 / 超时 / Python 崩溃"
@@ -91,7 +104,7 @@ export async function ocrPython({ config, env = process.env } = {}) {
  *
  * @returns {Promise<{ok:true, data:object} | {ok:false, kind:string, message:string}>}
  */
-function runBridge({ python, mode, images, timeoutMs = 120_000 }) {
+function runBridge({ python, mode, images, lang = null, timeoutMs = 120_000 }) {
   const bridge = OCR_BRIDGE;
   if (!existsSync(bridge)) {
     return Promise.resolve({
@@ -101,7 +114,7 @@ function runBridge({ python, mode, images, timeoutMs = 120_000 }) {
     });
   }
   return new Promise((resolve) => {
-    execFile(python, [bridge, mode, ...images], {
+    execFile(python, [bridge, ...bridgeArgs({ mode, images, lang })], {
       timeout: timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
@@ -146,13 +159,23 @@ function runBridge({ python, mode, images, timeoutMs = 120_000 }) {
 
 /**
  * 用 2–3 帧全图检测，找出字幕带（y 的归一化区间）。检测是最贵的一步，只跑这一次。
- * @returns {Promise<{ok:true, band:number[], detected:boolean, boxes:object[]} |
+ *
+ * 返回两条带，用途不同：
+ *   · `band`     —— 单行钳制后的带子。`subs` 链路（OCR 校正）用它裁图，因为 read 模式
+ *                   默认输入是一条单行文本，两行混在一起会读成乱码。
+ *   · `bandFull` —— 整簇范围，双语两行都保留。`video_subtitles` 的可视条带用它。
+ * 老版本只有 `band`，于是"给眼睛看的条带"被单行钳制砍掉了另一半字幕。
+ *
+ * `lang`（ASR 配置里的语言）只在 band 需要选一行时起作用：双语帧里中文行/英文行宽度常常
+ * 只差几个百分点，不给提示就按最宽那行选，可能选到另一种语言。
+ *
+ * @returns {Promise<{ok:true, band:number[], bandFull:number[], detected:boolean, boxes:object[]} |
  *                   {ok:false, kind:string, message:string}>}
  */
-export async function detectSubtitleBand({ python, frames }) {
+export async function detectSubtitleBand({ python, frames, lang = null }) {
   if (!python) return { ok: false, kind: 'no-python', message: 'no python with rapidocr' };
   if (!frames?.length) return { ok: false, kind: 'no-frames', message: 'no probe frames' };
-  const res = await runBridge({ python, mode: 'detect', images: frames.slice(0, 3) });
+  const res = await runBridge({ python, mode: 'detect', images: frames.slice(0, 3), lang });
   if (!res.ok) return res;
   if (!res.data?.band) {
     return { ok: false, kind: 'no-band', message: 'detect returned no band' };
@@ -160,6 +183,8 @@ export async function detectSubtitleBand({ python, frames }) {
   return {
     ok: true,
     band: res.data.band,
+    // 老桥接脚本没有 bandFull：回落到 band，调用方不需要判断版本
+    bandFull: res.data.bandFull ?? res.data.band,
     detected: Boolean(res.data.detected),
     boxes: res.data.boxes ?? [],
   };
@@ -186,19 +211,22 @@ export async function readBand({ python, images }) {
  * 而老链路是两次调用（detect 一次、read 一次）。合并后整条 OCR 从 ~5.0 s 到 ~3.4 s，
  * 而且裁图也交给 Python（Node 侧少起 N 次 ffmpeg）。
  *
- * @param {{python:string, probes:string[], targets:string[]}} o
+ * @param {{python:string, probes:string[], targets:string[], lang?:string}} o
  * @returns {Promise<{ok:true, detected:boolean, band:number[], items:object[]} | {ok:false, kind:string, message:string}>}
  */
-export async function detectAndRead({ python, probes, targets = [] }) {
+export async function detectAndRead({ python, probes, targets = [], lang = null }) {
   if (!python) return { ok: false, kind: 'no-python', message: 'no python with rapidocr' };
   if (!probes?.length) return { ok: false, kind: 'no-frames', message: 'no probe frames' };
-  const res = await runBridge({ python, mode: 'subs', images: [String(probes.length), ...probes, ...targets] });
+  const res = await runBridge({
+    python, mode: 'subs', images: [String(probes.length), ...probes, ...targets], lang,
+  });
   if (!res.ok) return res;
   if (!res.data?.band) return { ok: false, kind: 'no-band', message: 'detect returned no band' };
   return {
     ok: true,
     detected: Boolean(res.data.detected),
     band: res.data.band,
+    bandFull: res.data.bandFull ?? res.data.band,
     boxes: res.data.boxes ?? [],
     items: res.data.items ?? [],
   };

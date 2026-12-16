@@ -14,6 +14,21 @@ export function cliOcr(opt = {}) {
 }
 
 /**
+ * CLI 的 --hotwords：ASR 热词（进 whisper 的 initial_prompt，也是专名一致性的权威源）。
+ *
+ * 工具 schema（tool-spec.js）和 `asr.json` 两个入口上游一直都有，唯独 CLI 没有 ——
+ * 命令行想纠正专名（沧野/苍野）无处可传，只能看着同一个品牌名两种写法。
+ *
+ * 空白、以及裸写 `--hotwords`（_args.mjs 会把它变成 `true`）一律当"没给"：
+ * 否则字符串 "true" 会被当成一个热词发给转写服务。判据与工具路径
+ * `board.js` 的 `typeof args.hotwords === 'string'` 保持一致。
+ */
+export function cliHotwords(opt = {}) {
+  const raw = opt.hotwords;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+/**
  * 把解析后的 CLI 参数翻成 runStoryboard() 的入参。
  * @param {{opt:object, geom:object, input:string, fetchOptions:object,
  *          textOnly:boolean}} o
@@ -50,6 +65,9 @@ export function runOptionsFromCli({
     pick: String(opt.pick),
     burn: String(opt.burn),
     transcript: String(opt.transcript),
+    // 热词（--hotwords）：只在显式给了非空字符串时才透传；没给就别覆盖 asr.json
+    // （transcript-pass.js 的 `hotwords !== undefined ? hotwords : asrCfg.hotwords`）。
+    hotwords: cliHotwords(opt),
     textOnly,
     // --dry-run：只扫描+排布，回报切点数与每档张数，不出图（与工具的 dryRun 同一路径）
     planOnly: opt['dry-run'] === true,

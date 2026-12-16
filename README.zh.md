@@ -182,6 +182,9 @@ video_storyboard({ input, maxFrames: 96, cellRange: [43, 64], textOnly: true })
 node bin/storyboard.mjs film.mp4 --batch 300 --out film.png
 # → film-w01.png … film-w24.png，外加 film-timeline.md
 #   （窗口 | 格数 | 切点 | 字数 | 图片路径，一张表串成整条时间线）
+
+node bin/storyboard.mjs film.mp4 --hotwords "沧野 苍野 位错 滑移" --text
+# → 热词只对这一条命令生效，优先于 asr.json；专名听错就靠它纠
 ```
 
 尾巴短于 30 秒的窗口会并进前一个，而不是花 222 token 换一张只有 1 格的 2 秒图。

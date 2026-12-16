@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { cliOcr, manifestFromCli, runOptionsFromCli } from '../src/storyboard/cli-options.js';
+import { cliHotwords, cliOcr, manifestFromCli, runOptionsFromCli } from '../src/storyboard/cli-options.js';
 
 const baseOpt = {
   detail: 'med',
@@ -43,6 +43,23 @@ test('CLI: 默认 med 与 low 不自动开 OCR', () => {
   assert.equal(cliOcr({ ...baseOpt, detail: 'med' }), false);
   assert.equal(cliOcr({ ...baseOpt, detail: 'low' }), false);
   assert.equal(cliOcr({ ...baseOpt, detail: 'high' }), true);
+});
+
+test('CLI: --hotwords 必须透传给 runStoryboard（工具 schema/asr.json 早有，CLI 一直缺）', () => {
+  const o = runOptionsFromCli({
+    opt: { ...baseOpt, hotwords: '沧野 苍野' }, geom, input: 'video.mp4',
+  });
+  assert.equal(o.hotwords, '沧野 苍野', '缺这一行 → --hotwords 只进了 argv，转写仍是默认偏置');
+  assert.equal(cliHotwords({ hotwords: ' 位错 滑移 ' }), '位错 滑移');
+});
+
+test('CLI: 没给 --hotwords 时不能覆盖 asr.json', () => {
+  const o = (opt) => runOptionsFromCli({ opt: { ...baseOpt, ...opt }, geom, input: 'video.mp4' });
+  assert.equal(o({}).hotwords, undefined, 'undefined 才会让 transcript-pass 回落 asr.json');
+  // 裸写 `--hotwords`（没有值）被 _args.mjs 解析成 true，不能当热词 "true" 发出去
+  assert.equal(o({ hotwords: true }).hotwords, undefined);
+  assert.equal(o({ hotwords: '' }).hotwords, undefined);
+  assert.equal(o({ hotwords: '   ' }).hotwords, undefined);
 });
 
 test('CLI: manifest 保留 fixed=0 的 OCR 结果（正文仍可省 token）', () => {

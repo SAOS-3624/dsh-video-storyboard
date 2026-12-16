@@ -22,6 +22,7 @@ import { spawn } from 'node:child_process';
 
 import { DEFAULT_FFMPEG, DEFAULT_FFPROBE } from './probe.js';
 import { detectSubtitleBand, ocrPython } from './ocr.js';
+import { resolveAsrConfig } from './asr.js';
 
 /**
  * 没有 OCR 时的兜底字幕带：画面底部 16%。
@@ -68,27 +69,63 @@ export function planStripTimes({ from = 0, to, maxStrips = 24, stepSec = 3 } = {
   return out;
 }
 
-/** 定字幕带：显式给了就用；能跑 OCR 就检测一次；都不行退回底部默认值。 */
-export async function resolveBand({ input, ffmpegPath, from, to, workDir, override = null }) {
+/**
+ * 检测结果 → 字幕带，或者 null（= 这次不算检测到）。
+ *
+ * 两个容易踩的点都在这里收口：
+ *   1. **桥接脚本"没找到也返回一个 band"**。它会给中下区域的兜底值（[0.42,0.68]）并带
+ *      `detected:false`；老代码只看 `hit.ok`，于是把兜底值标成 `source:'detected'` ——
+ *      明明没找到字幕，报出来却像"检测成功"，裁出来的长图整条都是画面中央。
+ *      所以 `detected` 必须为 true 才算数，否则交给调用方退回 DEFAULT_BAND。
+ *   2. **条带是给人看的，不该只留一行**。`band` 是单行钳制后的带子（给 OCR 的 read 模式用），
+ *      双语帧用它会把另一种语言整行裁掉。所以优先 `bandFull`（整簇），老桥接脚本没有这个
+ *      字段时回落到 `band`。
+ *
+ * @returns {{band:number[], source:'detected'} | null}
+ */
+export function pickDetectedBand(hit) {
+  if (!hit?.ok || !hit.detected) return null;
+  const band = hit.bandFull ?? hit.band;
+  return Array.isArray(band) && band.length === 2 ? { band, source: 'detected' } : null;
+}
+
+/**
+ * 定字幕带：显式给了就用；能跑 OCR 就检测一次；都不行退回底部默认值。
+ *
+ * `detect` / `findPython` / `probeFrames` 是**测试注入点**，默认就是生产路径
+ * （真 ffmpeg 抽帧 + 真桥接脚本），只为让"检测到 / 没检测到"两条分支都能在单测里跑到。
+ */
+export async function resolveBand({
+  input, ffmpegPath, from, to, workDir, override = null,
+  detect = detectSubtitleBand, findPython = ocrPython, probeFrames = null,
+}) {
   if (Array.isArray(override) && override.length === 2) {
     return { band: override.map(Number), source: 'explicit' };
   }
   try {
-    const python = await ocrPython();
+    const python = await findPython();
     if (python) {
-      const probes = [];
-      for (const [i, r] of [0.2, 0.5, 0.8].entries()) {
-        const out = join(workDir, `probe${i}.jpg`);
-        await run(ffmpegPath, ['-hide_banner', '-v', 'error', '-y', '-ss',
-          String(Math.max(0, from + (to - from) * r)), '-i', input,
-          '-frames:v', '1', '-q:v', '2', out], { timeoutMs: 60_000 });
-        probes.push(out);
+      let probes = probeFrames;
+      if (!probes) {
+        probes = [];
+        for (const [i, r] of [0.2, 0.5, 0.8].entries()) {
+          const out = join(workDir, `probe${i}.jpg`);
+          await run(ffmpegPath, ['-hide_banner', '-v', 'error', '-y', '-ss',
+            String(Math.max(0, from + (to - from) * r)), '-i', input,
+            '-frames:v', '1', '-q:v', '2', out], { timeoutMs: 60_000 });
+          probes.push(out);
+        }
       }
-      const hit = await detectSubtitleBand({ python, frames: probes });
-      if (hit.ok) return { band: hit.band, source: 'detected' };
-      // 检测不到不致命（很多片子字幕在顶部、或者根本没有），但原因要能看到：
-      // 以前这里静默退回默认带，连"脚本路径错"都看不出来（#39）。
-      if (process.env.DSH_OCR_DEBUG) console.error('[subs] band detect:', hit.kind, hit.message);
+      const hit = await detect({ python, frames: probes, lang: resolveAsrConfig().language });
+      const picked = pickDetectedBand(hit);
+      if (picked) return picked;
+      if (!hit.ok) {
+        // 检测不到不致命（很多片子字幕在顶部、或者根本没有），但原因要能看到：
+        // 以前这里静默退回默认带，连"脚本路径错"都看不出来（#39）。
+        if (process.env.DSH_OCR_DEBUG) console.error('[subs] band detect:', hit.kind, hit.message);
+      } else if (process.env.DSH_OCR_DEBUG) {
+        console.error('[subs] band detect: no-subtitle-band（退回底部默认带）');
+      }
     }
   } catch {
     /* 检测是可选的：装不上 python / rapidocr 时不该让整条路失败 */

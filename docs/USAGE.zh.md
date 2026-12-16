@@ -251,6 +251,17 @@ node bin/storyboard.mjs film.mp4 --batch 300 --out film.png
 
 `terms` 是术语校正表（错误写法 → 正确写法），单遍替换、长词优先，替换次数会写进清单。
 
+`hotwords` 是另一个旋钮：**空格分隔的偏置词表**，作为 `initial_prompt` 发给 ASR 后端 ——
+工具参数 `hotwords:`、`asr.json` 里的 `"hotwords"`、CLI 的 `--hotwords` 是同一个东西。
+`terms` 改的是"已经听错的"，`hotwords` 影响的是"一开始就别听错"：
+
+```bash
+node bin/storyboard.mjs film.mp4 --hotwords "沧野 苍野 位错 滑移"   # 只对这次运行生效，优先于 asr.json
+```
+
+只有 funasr 类后端有热词接口；sherpa 的 paraformer 没有，同音字请写进 `terms`。
+学科不对的热词表是**负偏置**，所以宁可逐次传，也别写进全局 `asr.json`。
+
 不配也能用：有内嵌字幕轨就用字幕轨，两者都没有就跳过台词层（分镜照出）。
 
 ---
@@ -301,3 +312,20 @@ node bin/scan-video.mjs film.mp4 9        # 调阈值：切点/分数/段长/峰
 node bin/scan-stats.mjs film.mp4          # 分数分布（选阈值前先看这个）
 node bin/asr-check.mjs film.mp4 --from 100 --seconds 12   # 单独验证 ASR 链路
 ```
+
+字幕带检测还能单独跑一次，看它把带子定在哪（`--lang` 只影响"双语只能留一行时选哪行"；
+`subs` 的首参是探针张数）：`python src/ocr_bridge.py detect probe1.jpg probe2.jpg --lang zh`。
+
+判据的取舍：下半屏有候选时优先用下半屏（宽候选再优先），**只有下半屏一条候选都没有**才回落上半屏，
+所以顶部字幕片照旧能用；但一帧里同时有顶部宽横幅和顶部窄字幕时，选中的是宽横幅 —— 顶部字幕请显式传
+`band:[y0,y1]`，或单独跑下面的宽松模式看全帧文字。
+
+想连画面里的小字块（链接、仓库名、角标）一起读出来，用 `detect` 的宽松模式 ——
+它只滤掉明显不是文字的东西，不做"像不像字幕"的判据：
+
+```bash
+python src/ocr_bridge.py detect frame1.jpg frame2.jpg --loose
+```
+
+热词（`--hotwords`）见第 7 节：它只影响 ASR 那一次调用，与字幕带检测无关；工具参数 `hotwords:`、
+`asr.json` 的 `"hotwords"` 与 CLI 的 `--hotwords` 是同一个值。

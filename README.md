@@ -207,6 +207,7 @@ node bin/storyboard.mjs film.mp4 --strategy ultra --out one.png     # 丐中丐�
 node bin/storyboard.mjs film.mp4 --tier-map '{"5":4,"6":4,"7":4,"8":4}'   # 快剪全部按 1/4
 node bin/storyboard.mjs film.mp4 --max-sheets 4 --out film.png      # 硬性限制张数
 node bin/storyboard.mjs film.mp4 --batch 300 --out film.png         # 长片按 5 分钟切窗
+node bin/storyboard.mjs film.mp4 --hotwords "沧野 苍野" --text      # 纠正专名：只对这次运行生效，优先于 asr.json
 node bin/asr-check.mjs film.mp4 --from 100 --seconds 12             # 只测 ASR
 ```
 
