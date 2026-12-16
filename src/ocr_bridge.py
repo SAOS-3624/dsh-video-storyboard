@@ -462,7 +462,6 @@ def subs(probe_n, paths, lang=None):
     probes = paths[:probe_n]
     targets = paths[probe_n:]
     ocr = _make(RapidOCR, engine_name)
-    from PIL import Image
 
     # **判据与 detect() 共用同一份实现**（judge）：硬字幕校正的主链路走这里，
     # 只改 detect() = 主链路没修。
@@ -475,6 +474,9 @@ def subs(probe_n, paths, lang=None):
 
     items = []
     if targets and detected:
+        # 只有真要把目标条裁出来才需要 PIL；纯定带（没有 targets）不依赖它，
+        # CI 的干净 python 也就能跑通 `subs` 的判据单测。
+        from PIL import Image
         ocr_read = _make(RapidOCR, engine_name, read_only=True)
         for idx, p in enumerate(targets):
             try:
