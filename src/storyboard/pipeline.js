@@ -176,7 +176,39 @@ export async function prepareRemoteCrop({
   }
 }
 
+/** 还没结束的 `runStoryboard()` 次数：工具都声明了 `isConcurrencySafe`，同一进程里会并行。 */
+let activeRuns = 0;
+
+/**
+ * 跑一次管线。这一层只管一件事：**不管从哪条出口离开，都给我们拉起的本机 ASR 安排空闲停止**。
+ *
+ * 以前安排停止写在出图流程的末尾，textOnly / planOnly 提前 return、或者中途抛错都到不了那里：
+ * `video_locate` 拉起的服务一直占着内存，而 `keepAlive()` 还会撤掉上一次安排好的停止（#109）。
+ *
+ * 两处不能省：
+ *   - 扫描抛错时转写可能还在拉服务，拉起之后 `ensureAsr()` 会 `keepAlive()` —— 等转写落定再安排；
+ *   - 还有别的运行时不安排：`idleMs` 从**最后一次**运行结束算起，否则会关掉别人正在用的服务。
+ */
 export async function runStoryboard(opts) {
+  const run = { transcriptP: null, asrLife: null };
+  activeRuns += 1;
+  const release = () => {
+    activeRuns -= 1;
+    if (activeRuns > 0 || !(run.asrLife?.owned || isOwned())) return;
+    const c = resolveAsrConfig();
+    scheduleStop({
+      owned: true, config: c, baseUrl: c.baseUrl,
+      minIdleMs: Number.isFinite(opts?.asrIdleMs) ? opts.asrIdleMs : undefined,
+    });
+  };
+  try {
+    return await renderStoryboard(opts, run);
+  } finally {
+    Promise.resolve(run.transcriptP).then(release, release);
+  }
+}
+
+async function renderStoryboard(opts, run) {
   const {
     input: inputRaw,
     from = 0,
@@ -274,7 +306,6 @@ export async function runStoryboard(opts) {
     asrKey,
     // 工具层探测到宿主 speechToText 时传入的适配器；CLI / 无桌面宿主不传，行为不变。
     hostAsr = null,
-    asrIdleMs = null,
     cache = true,
     textOnly = false,
     precomputed = null,
@@ -378,7 +409,6 @@ export async function runStoryboard(opts) {
     enabled: !textOnly && !planOnly,
   });
 
-  let asrLife = null;
   let asrSeconds = null;
   let asrCached = null;
 
@@ -405,11 +435,12 @@ export async function runStoryboard(opts) {
     input, info, sourceInfo, fetchOptions, transcript: planOnly ? 'off' : transcript, transcriptFile,
     winStart, winDur, silences, ffmpegPath, hotwords, asrKey, asrMaxChunk, cache, hostAsr,
   }).then((r) => {
-    asrLife = r.asrLife;
+    run.asrLife = r.asrLife;
     asrSeconds = r.asrSeconds;
     asrCached = r.asrCached;
     return { transcriptInfo: r.transcriptInfo, textInSilence: r.textInSilence };
   });
+  run.transcriptP = transcriptP;
 
   // 扫描结果按 (文件, 窗口, 阈值策略) 缓存：storyboard 之后的 zoom 能直接复用
   const key = cache ? await cacheKey({
@@ -1530,13 +1561,6 @@ export async function runStoryboard(opts) {
   }).catch(() => {});
 
   mark('frames');
-  if (asrLife?.owned || isOwned()) {
-    const c = resolveAsrConfig();
-    scheduleStop({
-      owned: true, config: c, baseUrl: c.baseUrl,
-      minIdleMs: Number.isFinite(asrIdleMs) ? asrIdleMs : undefined,
-    });
-  }
 
   const result = {
     timing,
