@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync as fsExistsSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { assertFetchableUrl, assertFetchableUrlResolved, isHttpUrl, isPrivateAddress, normalizeUrl } from '../src/storyboard/url.js';
 import { discoverYtdlp, explainYtdlpError, formatSelector, loadVideoConfig, resolveAuth, summariseInfo, unwrapSingle } from '../src/storyboard/ytdlp.js';
 import { audioEvidence, fetchMedia } from '../src/storyboard/fetch.js';
-import { freeBytes, mediaDir, mediaKey, mediaMaxBytes, pruneMedia } from '../src/storyboard/media-store.js';
+import { freeBytes, holdMediaDir, isMediaDirActive, mediaDir, mediaKey, mediaMaxBytes, pruneMedia } from '../src/storyboard/media-store.js';
 import { DEFAULT_FFMPEG, probeVideo } from '../src/storyboard/probe.js';
 import { pickVideoFormat, resolveDirectUrl, __clearDirectCache } from '../src/storyboard/direct-url.js';
 
@@ -551,6 +552,72 @@ test('pruneMedia: exclude 指定的目录连统计都不算', async () => {
     assert.deepEqual((await readdir(dir)).sort(), ['current'], '正在用的那个必须活着');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('pruneMedia: holdMediaDir 标了在用的旧目录跳过，引用归零后才能回收（#111）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-prune5-'));
+  try {
+    const dir = join(root, 'media');
+    const busy = join(dir, 'busy');
+    const fresh = join(dir, 'fresh');
+    await mkdir(busy, { recursive: true });
+    await mkdir(fresh, { recursive: true });
+    await writeFile(join(busy, 'video.mp4.part'), Buffer.alloc(1024, 6));
+    await writeFile(join(fresh, 'video.mp4'), Buffer.alloc(1024, 7));
+    const past = new Date(Date.now() - 86_400_000);
+    await utimes(join(busy, 'video.mp4.part'), past, past);
+
+    const releaseA = holdMediaDir(busy);
+    const releaseB = holdMediaDir(busy); // 同一目录两个使用者：引用计数 = 2
+    assert.equal(isMediaDirActive(busy), true);
+    assert.equal((await pruneMedia({ dir, maxBytes: 1 })).removed, 0, '在用的目录不能被删');
+    assert.deepEqual((await readdir(dir)).sort(), ['busy', 'fresh']);
+
+    releaseA();
+    releaseA(); // 幂等：重复释放不能把另一个使用者的引用也减掉
+    assert.equal(isMediaDirActive(busy), true, '还剩一个使用者在用');
+    assert.equal((await pruneMedia({ dir, maxBytes: 1 })).removed, 0);
+
+    releaseB();
+    assert.equal(isMediaDirActive(busy), false);
+    assert.equal((await pruneMedia({ dir, maxBytes: 1 })).removed, 1, '没人用了就能按 LRU 回收');
+    assert.deepEqual(await readdir(dir), ['fresh']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('fetchMedia: 并发任务触发清理时不能删掉正在写的 .part（#111 复现）', async () => {
+  const h = await makeHarness();
+  try {
+    const stop = new Error('end of simulated download');
+    let seen = null;
+    let partPath = null;
+    const run = async (_, args) => {
+      if (args.includes('-J')) {
+        return { code: 0, stdout: JSON.stringify({ formats: [{ height: 360, vcodec: 'v' }] }) };
+      }
+      partPath = args[args.indexOf('-o') + 1].replace('%(ext)s', 'mp4.part');
+      await writeFile(partPath, 'downloading');
+      // 另一个任务已经下完并触发清理：它只排除自己那个目录
+      const other = join(h.media, 'other-task');
+      await mkdir(other, { recursive: true });
+      await writeFile(join(other, 'video.mp4'), 'finished');
+      const past = new Date(Date.now() - 86_400_000);
+      await utimes(partPath, past, past); // A 比 B 旧：没有在用的保护时会被当成旧缓存删掉
+      const pruned = await pruneMedia({ dir: h.media, maxBytes: 1, exclude: other });
+      seen = { removed: pruned.removed, partExists: fsExistsSync(partPath) };
+      throw stop;
+    };
+    await assert.rejects(
+      () => fetchMedia('https://93.184.216.34/synthetic', { env: h.env, run, ytdlp: {}, allowAnonymous: true }),
+      (error) => error === stop,
+    );
+    assert.deepEqual(seen, { removed: 0, partExists: true }, '正在下载的 .part 必须留着才能续传');
+    assert.equal(isMediaDirActive(dirname(partPath)), false, 'fetchMedia 退出后要释放占用');
+  } finally {
+    await h.cleanup();
   }
 });
 

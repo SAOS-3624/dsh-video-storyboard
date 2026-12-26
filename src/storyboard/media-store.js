@@ -69,10 +69,37 @@ async function dirSize(dir) {
 }
 
 /**
+ * 正在使用中的媒体目录（引用计数）。下载、探测、扫描期间由调用方 `holdMediaDir()`，
+ * `pruneMedia()` 遇到它们一律跳过 —— 否则并发任务 B 下载完触发清理时，会把任务 A
+ * 还在写入的 `.part` / 还在读的 `video.mp4` 整目录删掉（issue #111）。
+ * 引用计数 = 0 之后立刻可回收；不跨进程，只保护同一进程里的并发调用。
+ */
+const activeMediaDirs = new Map();
+
+/** 标记一个媒体目录正在使用。返回幂等的释放函数（重复调用只减一次）。 */
+export function holdMediaDir(dir) {
+  const key = resolve(dir);
+  activeMediaDirs.set(key, (activeMediaDirs.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const n = (activeMediaDirs.get(key) ?? 0) - 1;
+    if (n > 0) activeMediaDirs.set(key, n);
+    else activeMediaDirs.delete(key);
+  };
+}
+
+/** 这个目录当前是否被本进程里的某次调用占用（测试与诊断用）。 */
+export function isMediaDirActive(dir) {
+  return activeMediaDirs.has(resolve(dir));
+}
+
+/**
  * 超限就**按 mtime 从旧到新**删整个 `<key>/` 目录。
  * 单个目录一起删，不留半个视频——否则下次会命中一个没有 video.mp4 的空壳。
  *
- * ## 两条不能省的护栏（issue #81）
+ * ## 三条不能省的护栏（issue #81 / #111）
  *
  * 1. **最新那个目录永远不删。** 它就是这一轮刚下好的片子。长片的 720p 副本
  *    本身就超过上限（实测 72 分钟 544 MB > 300 MB），只按"总量超了就删最旧的"
@@ -81,6 +108,8 @@ async function dirSize(dir) {
  * 2. `exclude`：调用方明确知道"这个目录正在用"时直接跳过，连统计都不算它。
  *    两处保险叠在一起，是因为 `pipeline.js` 的 `pruneStorage()` 不传 `exclude`
  *    也照样要安全。
+ * 3. **`holdMediaDir()` 标了在用的目录跳过**（#111）：并发下载 / 读取的目录可能比
+ *    当前任务更旧，`exclude` 只认调用方自己那个；引用计数为 0 后才重新可回收。
  *
  * @param {{dir?: string, maxBytes?: number, exclude?: string|null}} [o]
  */
@@ -97,6 +126,7 @@ export async function pruneMedia({ dir = mediaDir(), maxBytes = mediaMaxBytes(),
     if (!entry.isDirectory()) continue;
     const path = join(dir, entry.name);
     if (skip && resolve(path) === skip) continue;
+    if (isMediaDirActive(path)) continue;
     const { total, newest } = await dirSize(path);
     if (total > 0) dirs.push({ path, size: total, at: newest });
   }
@@ -108,6 +138,8 @@ export async function pruneMedia({ dir = mediaDir(), maxBytes = mediaMaxBytes(),
   for (const d of dirs) {
     if (total <= maxBytes) break;
     if (keep && d.path === keep) continue;
+    // 统计和删除之间有 await：期间新开始的下载可能刚把这个目录标成在用，删之前再看一眼。
+    if (isMediaDirActive(d.path)) continue;
     try {
       await rm(d.path, { recursive: true, force: true });
       total -= d.size;

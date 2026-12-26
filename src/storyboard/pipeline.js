@@ -21,9 +21,11 @@
  */
 
 import { cpus } from 'node:os';
+import { dirname } from 'node:path';
 
 import { detectContentBox, probeVideo, DEFAULT_FFMPEG, DEFAULT_FFPROBE } from './probe.js';
 import { resolveInput } from './fetch.js';
+import { holdMediaDir } from './media-store.js';
 import {
   packPrints, packedFps, scanShots, unpackPrints,
 } from './scan.js';
@@ -190,9 +192,12 @@ let activeRuns = 0;
  *   - 还有别的运行时不安排：`idleMs` 从**最后一次**运行结束算起，否则会关掉别人正在用的服务。
  */
 export async function runStoryboard(opts) {
-  const run = { transcriptP: null, asrLife: null };
+  const run = { transcriptP: null, asrLife: null, releaseMedia: null };
   activeRuns += 1;
   const release = () => {
+    // 这一次运行彻底结束（含转写落定）才放开下载目录，并发清理才不会删到还在读的片子（#111）。
+    run.releaseMedia?.();
+    run.releaseMedia = null;
     activeRuns -= 1;
     if (activeRuns > 0 || !(run.asrLife?.owned || isOwned())) return;
     const c = resolveAsrConfig();
@@ -351,6 +356,9 @@ async function renderStoryboard(opts, run) {
   const resolved = await resolveInput(inputRaw, { ...(fetchOptions ?? {}), ffmpegPath });
   const input = resolved.path;
   const sourceInfo = resolved.source;
+  // 下载来的片子整轮都要读（探测 / 扫描 / 取帧 / 转写）：只靠 fetchMedia 内部那一段不够，
+  // 并发任务触发的 pruneStorage() 可能在扫描之后把这份目录当成旧缓存删掉（#111）。
+  if (sourceInfo) run.releaseMedia = holdMediaDir(dirname(input));
   // zoom 用高清直链取帧；失败要能回落到本地低清，所以这里只记"首选源"，不替换 input
   const remoteFrame = frameSource?.uri
     ? { uri: frameSource.uri, http: { userAgent: frameSource.userAgent, referer: frameSource.referer } }

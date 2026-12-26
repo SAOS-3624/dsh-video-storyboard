@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Fixed — 每条管线出口都按 `idleMs` 停本机 ASR（#109，合 PR #113）
+
+`video_locate` 的 `textOnly` 路径提前 return，走不到原来只写在出图流程末尾的 `scheduleStop()`；
+另外 `keepAlive()` 会撤掉上一次的停止定时器，如果 `textOnly` / `planOnly` 复用实例又提前退出，
+服务就一直留在后台（实测超过 150 秒仍在、约 360 MiB）。
+
+- `runStoryboard()` 只做一层薄包装：原主体改名 `renderStoryboard()`，在 `finally` 里等
+  `transcriptP` 落定后安排停止 —— 覆盖 `textOnly`、`planOnly`、扫描抛错等所有出口；
+- 同进程还有别的 `runStoryboard()` 在跑时不安排，等最后一次结束才从 `idleMs` 起算，
+  避免把别的任务正在用的服务关掉（`ensureAsr()` 启动期也会 `keepAlive()`，所以要等转写落定）；
+- `test/asr-idle-stop.test.mjs` 用真实子进程假 ASR 验 5 条：`video_locate` / `textOnly` / `planOnly` /
+  扫描抛错 / 并发长片不误停；本地 5/5 通过。
+
+### Fixed — 并发清理不再删正在下载 / 读取的缓存目录（#111）
+
+任务 B 完成触发 `pruneMedia()` 时只排除了自己的目录，可能把任务 A 还在写的 `.part`（或正在读的
+`video.mp4`）连同目录一起删掉，既丢续传进度，也让 A 后续读不到文件。
+
+- `media-store.js` 新增引用计数的 `holdMediaDir()`：`pruneMedia()` 跳过正在使用的目录，
+  并在真正 `rm` 之前再查一次（统计与删除之间有 `await`）；最后一个使用者释放后恢复按 LRU 回收；
+- `fetchMedia()` 整个下载 / 缓存读取期间持有目标目录；`runStoryboard()` 从 `resolveInput()` 返回起
+  持有到整轮（含转写落定）结束，覆盖探测 / 扫描 / 取帧 / 转写；
+- `test/fetch.test.mjs` 新增 2 条：`holdMediaDir()` 引用计数与释放后回收；按 #111 的复现构造
+  并发 `pruneMedia({ exclude: 另一任务目录 })`，`.part` 保留且 `removed === 0`。
+
 ### Added — 字幕带判据重做：位置先于宽度，两条链路共用一份实现
 
 0.9.0 的 `src/ocr_bridge.py` 里，字幕带判据在 `detect()` 与 `subs()` 里**各写了一遍**（同样的

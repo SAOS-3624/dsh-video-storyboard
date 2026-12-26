@@ -28,7 +28,7 @@ import {
   summariseInfo, unwrapSingle,
 } from './ytdlp.js';
 import {
-  fileExists, freeBytes, mediaDir, mediaKey, mediaMaxBytes, pruneMedia,
+  fileExists, freeBytes, holdMediaDir, mediaDir, mediaKey, mediaMaxBytes, pruneMedia,
 } from './media-store.js';
 import { assertFetchableUrlResolved, isHttpUrl, normalizeUrl } from './url.js';
 import { directFromSummary, recallDirect, rememberDirect } from './direct-url.js';
@@ -198,6 +198,20 @@ async function findCachedCopy(normalized, { wantHeight = 0, env = process.env } 
  * @returns {Promise<{path:string, source:object}>}
  */
 export async function fetchMedia(input, opts = {}) {
+  // 整个下载 / 缓存读取期间都把目标目录标成在用（issue #111）：并发任务结束触发的
+  // pruneMedia() 不能把这里还在写的 .part 或还在读的 video.mp4 删掉。
+  let release = null;
+  const hold = (dir) => {
+    if (!release) release = holdMediaDir(dir);
+  };
+  try {
+    return await fetchMediaInner(input, opts, hold);
+  } finally {
+    release?.();
+  }
+}
+
+async function fetchMediaInner(input, opts = {}, hold = () => {}) {
   const {
     scanHeight = 360,
     zoomHeight = 1080,
@@ -237,6 +251,9 @@ export async function fetchMedia(input, opts = {}) {
       onProgress?.({ phase: 'cache-reuse', path: target, height: copy.height });
     }
   }
+
+  // 目录已经最终确定（可能是复用到的隔壁副本）：从这里起标成"使用中"，直到本次返回/抛错。
+  hold(dir);
 
   /**
    * 用旁边的音轨文件把 video.mp4 补成有声的（`-c copy`，不重编码）。
