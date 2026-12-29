@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1] - 2026-12-29
+
+### Fixed — Antigravity 清单 `plugin.json` 的版本号跟上（CI 修绿）
+
+0.10.0 只改了 `package.json` 与 `dsh.plugin.json`，漏了 `plugin.json`（Antigravity 插件清单），
+`test/mcp.test.mjs` 的版本一致性断言在 CI 上失败（Node 20/22 两个矩阵）。功能代码与 0.10.0 相同，
+只把三处版本对齐到 0.10.1 后重新发布。
+
 ## [0.10.0] - 2026-12-29
 
 ### Changed — 适配 DSH 0.4.0-rc.1，历史图片保留默认对齐 0.4 的图片预算（#114）
