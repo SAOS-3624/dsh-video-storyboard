@@ -78,12 +78,13 @@ function structCorr(a, b) {
 /**
  * 单个切点处的证据。
  *
- * @param {{prints:Uint8Array[], means:number[], t:number, fps:number, deltaSec?:number}} opts
- *   t：切点时刻（秒）；prints/means 的下标是帧号
+ * @param {{prints:Uint8Array[], means:number[], t:number, fps:number, deltaSec?:number, start?:number}} opts
+ *   t：切点时刻（秒，绝对时间）；start：窗口起点（秒，默认 0）
+ *   prints/means 的下标是**窗口内帧号**，所以要先减 start 再乘 fps。
  */
-export function flashEvidence({ prints, means, t, fps, deltaSec = DELTA_SEC, scores }) {
+export function flashEvidence({ prints, means, t, fps, deltaSec = DELTA_SEC, scores, start = 0 }) {
   const delta = Math.max(1, Math.round(deltaSec * fps));
-  const center = Math.round(t * fps);
+  const center = Math.round((Number(t) - Number(start || 0)) * fps);
   const lo = Math.max(0, center - delta);
   const hi = Math.min(prints.length - 1, center + delta);
   if (hi <= lo) return null;
@@ -146,10 +147,10 @@ export function flashEvidence({ prints, means, t, fps, deltaSec = DELTA_SEC, sco
  * 反过来，如果附近有真切锚点（nv 大），说明画面真的换了，这一刀不该被压成 flash。
  *
  * @param {Array<{t:number}>} cuts
- * @param {{prints?:Uint8Array[], means?:number[], fps?:number, scores?:number[]}} data
+ * @param {{prints?:Uint8Array[], means?:number[], fps?:number, scores?:number[], start?:number}} data
  * @returns {Array<object>} 新数组，元素是 {...cut, type, evidence}
  */
-export function tagCuts(cuts, { prints, means, fps = 25, scores } = {}) {
+export function tagCuts(cuts, { prints, means, fps = 25, scores, start = 0 } = {}) {
   if (!Array.isArray(cuts)) return [];
   if (!Array.isArray(prints) || !Array.isArray(means) || prints.length === 0) {
     // 没有逐帧数据（例如复用缓存）：保持原样，只补一个中性标签
@@ -158,7 +159,7 @@ export function tagCuts(cuts, { prints, means, fps = 25, scores } = {}) {
 
   const rows = cuts.map((c) => ({
     ...c,
-    evidence: flashEvidence({ prints, means, t: c.t, fps, scores }),
+    evidence: flashEvidence({ prints, means, t: c.t, fps, scores, start }),
     type: null,
   }));
 

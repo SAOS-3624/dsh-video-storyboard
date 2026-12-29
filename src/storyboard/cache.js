@@ -68,7 +68,7 @@ export function cacheDir(env = process.env) {
  * 缓存键：路径 + 大小 + mtime + 窗口 + 阈值模式 + 切点门槛。
  * 不用文件内容 hash —— 2GB 的文件读一遍比重新扫描还慢。
  */
-export async function cacheKey({ input, start, end, threshold, minGap, cutFloor }) {
+export async function cacheKey({ input, start, end, threshold, minGap, cutFloor, scanMode }) {
   let size = 0;
   let mtime = 0;
   try {
@@ -81,8 +81,10 @@ export async function cacheKey({ input, start, end, threshold, minGap, cutFloor 
   // **`minGap` 必须进键**：它改变切点判定（近邻合并），漏了就会出现"改参数却拿到上一次结果的缓存"。
   // 实测踩过：把阈值下限从 12 调到 20，刀数反而变多 —— 拿回来的是旧配置的 cuts。
   // **`cutFloor` 同理**：它是切点判定下限，改了它 cuts 完全不同。
+  // `scanMode`（abs / mc）也会改变扫描分数与切点，漏了会出现“换成 abs 仍命中 mc 缓存”。
   const raw = [CACHE_VERSION, input, size, mtime, start ?? 0, end ?? 'eof',
-    String(threshold), String(minGap ?? 'def'), String(cutFloor ?? 'def')].join('|');
+    String(threshold), String(minGap ?? 'def'), String(cutFloor ?? 'def'),
+    String(scanMode ?? 'def')].join('|');
   return createHash('sha1').update(raw).digest('hex').slice(0, 20);
 }
 

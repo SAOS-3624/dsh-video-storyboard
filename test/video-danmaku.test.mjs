@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import {
   fetchDanmaku, formatDanmaku, isAd, normalizeDanmaku, parseDanmakuXml, summarizeDanmaku,
 } from '../src/storyboard/danmaku.js';
+import { execute as execDanmaku } from '../src/tools/video-danmaku.js';
 
 // ---------------------------------------------------------------- 解析
 
@@ -146,6 +147,53 @@ test('fetchDanmaku：抽样比例要写进正文（122k 条只给 9.6k 是实测
   const text = formatDanmaku(summarizeDanmaku(got.rows), { stats: got.stats });
   assert.match(text, /接口抽样/);
   assert.match(text, /站上 122756 条只取到 8 条/);
+});
+
+test('fetchDanmaku：没显式传 page 时，链接里的 ?p= 要生效', async () => {
+  const xml = '<i><d p="1,1,25,0,0,0,a,1,10">x</d></i>';
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('/pagelist')) return { ok: true, json: async () => ({ code: 0, data: [
+      { cid: 11, page: 1, part: 'A', duration: 10 }, { cid: 22, page: 2, part: 'B', duration: 10 },
+    ] }) };
+    if (u.endsWith('/22.xml')) return { ok: true, text: async () => xml };
+    if (u.endsWith('/11.xml')) return { ok: true, text: async () => '<i></i>' };
+    if (u.includes('/x/web-interface/view')) return { ok: true, json: async () => ({ code: 0, data: { stat: { danmaku: 1 } } }) };
+    throw new Error(`unexpected ${u}`);
+  };
+  const got = await fetchDanmaku({
+    input: 'https://www.bilibili.com/video/BV1ris26hEa2?p=2',
+    fetchImpl,
+  });
+  assert.equal(got.part.page, 2);
+  assert.equal(got.part.cid, 22);
+});
+
+test('video_danmaku.execute：没传 page 时保留链接里的 ?p=（不能退回第 1 集）', async () => {
+  const xml = '<i><d p="1,1,25,0,0,0,a,1,10">x</d></i>';
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes('/pagelist')) return { ok: true, json: async () => ({ code: 0, data: [
+      { cid: 11, page: 1, part: 'A', duration: 10 }, { cid: 22, page: 2, part: 'B', duration: 10 },
+    ] }) };
+    if (u.endsWith('/22.xml')) return { ok: true, text: async () => xml };
+    if (u.endsWith('/11.xml')) return { ok: true, text: async () => '<i></i>' };
+    if (u.includes('/x/web-interface/view')) return { ok: true, json: async () => ({ code: 0, data: { stat: { danmaku: 1 } } }) };
+    throw new Error(`unexpected ${u}`);
+  };
+  try {
+    const out = await execDanmaku({}, {
+      input: 'https://www.bilibili.com/video/BV1ris26hEa2?p=2',
+    });
+    assert.ok(out.text.length > 0);
+    assert.ok(calls.some((u) => u.endsWith('/22.xml')), '应该请求第 2 集的弹幕 XML');
+    assert.ok(!calls.some((u) => u.endsWith('/11.xml')));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('fetchDanmaku：多 P 只取指定那一集，越界要说清范围', async () => {

@@ -159,6 +159,8 @@ export function resolveCuts({
   if (!textOnly && Array.isArray(prints) && prints.length) {
     cuts = tagCuts(cuts, {
       prints, means, fps, scores: scan.stats?.map((s) => s.score),
+      // cuts 是绝对时间，prints/means 是窗口内帧号 —— 必须带上窗口起点
+      start: winStart,
     });
   }
 

@@ -12,9 +12,12 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { subtitleMissSource } from '../src/storyboard/transcript-pass.js';
-import { memoizable } from '../src/storyboard/subtitles.js';
+import { checkBiliLogin, memoizable } from '../src/storyboard/subtitles.js';
 
 test('no-ytdlp：尝试过但工具不在 → subtitle-failed，不是 no-key', () => {
   const got = subtitleMissSource({ remote: { ok: false, reason: 'no-ytdlp' }, willTranscribe: false });
@@ -54,6 +57,33 @@ test('没有远程字幕这一步（本地文件 / 显式关掉）→ no-key', (
 });
 
 // ---- memo：只有"结论不会变"的才缓存 ----
+
+test('checkBiliLogin：Netscape cookies.txt 的 #HttpOnly_ 前缀不能当注释跳过', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-cookies-'));
+  const file = join(dir, 'cookies.txt');
+  await writeFile(file, [
+    '# Netscape HTTP Cookie File',
+    '#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tsess-value',
+    '.bilibili.com\tTRUE\t/\tFALSE\t0\tbili_jct\tjct-value',
+  ].join('\n'), 'utf8');
+  const realFetch = globalThis.fetch;
+  let sentCookie = '';
+  globalThis.fetch = async (_url, opts) => {
+    sentCookie = opts?.headers?.Cookie ?? '';
+    return { json: async () => ({ code: 0, data: { isLogin: true, uname: 'tester', vipStatus: 1 } }) };
+  };
+  try {
+    const r = await checkBiliLogin({ cookies: file, timeoutMs: 1000 });
+    assert.equal(r.ok, true);
+    assert.equal(r.reason, 'logged-in');
+    assert.equal(r.uname, 'tester');
+    assert.match(sentCookie, /SESSDATA=sess-value/);
+    assert.match(sentCookie, /bili_jct=jct-value/);
+  } finally {
+    globalThis.fetch = realFetch;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('memo：成功和"确实没字幕"记住，环境类失败不记', () => {
   assert.equal(memoizable({ ok: true, segments: [] }), true);

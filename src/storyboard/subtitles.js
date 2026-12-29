@@ -185,8 +185,12 @@ export async function checkBiliLogin({ cookies = null, timeoutMs = 15_000 } = {}
   }
   const keep = new Set(['SESSDATA', 'bili_jct', 'DedeUserID', 'buvid3']);
   const pairs = [];
-  for (const line of jar.split(/\r?\n/)) {
-    if (!line || line.startsWith('#')) continue;
+  for (const rawLine of jar.split(/\r?\n/)) {
+    if (!rawLine) continue;
+    // 浏览器导出的 Netscape cookies.txt 会把 HttpOnly 的 cookie 写成 `#HttpOnly_` 前缀；
+    // B 站的 SESSDATA 正是 HttpOnly —— 把它当注释跳过会永远报 no-sessdata。
+    const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine;
+    if (line.startsWith('#')) continue;
     const f = line.split('\t');
     if (f.length >= 7 && keep.has(f[5])) pairs.push(`${f[5]}=${f[6]}`);
   }

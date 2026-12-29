@@ -28,6 +28,19 @@ test('cacheKey: 同输入稳定，窗口/阈值不同则不同', async () => {
   }
 });
 
+test('cacheKey: scanMode 必须进键（换打分口径不能命中旧缓存）', async () => {
+  await withTemp(async (dir) => {
+    const file = join(dir, 'a.mp4');
+    await writeFile(file, 'x');
+    const mc = await cacheKey({ input: file, start: 0, end: 30, threshold: 'auto', scanMode: 'mc' });
+    const abs = await cacheKey({ input: file, start: 0, end: 30, threshold: 'auto', scanMode: 'abs' });
+    const mc2 = await cacheKey({ input: file, start: 0, end: 30, threshold: 'auto', scanMode: 'mc' });
+    assert.ok(mc && abs);
+    assert.notEqual(mc, abs, 'scanMode 不同必须得到不同的缓存键');
+    assert.equal(mc, mc2, '同参数必须稳定');
+  });
+});
+
 test('cacheKey: 文件不存在时返回 null（不缓存，也不报错）', async () => {
   assert.equal(await cacheKey({ input: join(tmpdir(), 'nope-9f2a.mp4') }), null);
 });

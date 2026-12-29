@@ -13,7 +13,7 @@ export async function execute(ctx, args) {
   if (problems.length > 0) throw new Error(`invalid arguments: ${problems.join('; ')}`);
 
   const log = (m) => { try { ctx?.logger?.info?.(`[video_danmaku] ${m}`); } catch { /* ignore */ } };
-  const got = await fetchDanmaku({ input: args.input, page: args.page ?? 1 });
+  const got = await fetchDanmaku({ input: args.input, page: args.page ?? null });
   if (got.rows.length === 0) {
     // 空弹幕是**真实存在**的状态（新稿 / 关了弹幕），不是故障 —— 别让它长得像 bug
     return {

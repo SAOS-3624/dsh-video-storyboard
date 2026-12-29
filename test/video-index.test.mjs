@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import {
   checkShape, fetchSpriteIndex, formatIndex, gapStats, parseBvid, trimIndexToGrid,
 } from '../src/storyboard/sprite-index.js';
+import { execute as execIndex } from '../src/tools/video-index.js';
 
 // ---------------------------------------------------------------- 入口判别
 
@@ -27,6 +28,15 @@ test('parseBvid：BV 号与链接都认，非 B 站明确拒绝（并指路 vide
   // 链接里的 ?p= 是"第几集"，要带出来（否则多 P 永远只拿到第 1 集）
   assert.deepEqual(
     parseBvid('https://www.bilibili.com/video/BV1ris26hEa2?p=3'),
+    { bvid: 'BV1ris26hEa2', page: 3 },
+  );
+  // 不带协议的链接与带 # 锚点的链接也要能取到 p（以前依赖 new URL 会失败）
+  assert.deepEqual(
+    parseBvid('bilibili.com/video/BV1ris26hEa2?p=2'),
+    { bvid: 'BV1ris26hEa2', page: 2 },
+  );
+  assert.deepEqual(
+    parseBvid('https://www.bilibili.com/video/BV1ris26hEa2?p=3&spm_id_from=333#reply'),
     { bvid: 'BV1ris26hEa2', page: 3 },
   );
   assert.throws(() => parseBvid('https://www.youtube.com/watch?v=abc'), /bilibili/i);
@@ -105,6 +115,32 @@ test('fetchSpriteIndex：index 比格子多一个时截尾可用（#101 的 BV1k
   // 表尾是第 100 个（下标 99 → 6*99 = 594s），不是被多给的那个 600s
   assert.equal(p.index.at(-1), 594);
   assert.match(formatIndex(idx), /格子刚好填满/, '填满时不能说"从第 101 格起是空的"');
+});
+
+test('fetchSpriteIndex：没显式传 page 时，链接里的 ?p= 要生效', async () => {
+  const seen = [];
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('/pagelist')) {
+      return jsonRes({ code: 0, data: [
+        { cid: 11, page: 1, part: '第一集', duration: 600 },
+        { cid: 22, page: 2, part: '第二集', duration: 300 },
+      ] });
+    }
+    if (u.includes('/videoshot')) {
+      seen.push(u);
+      return jsonRes(shot({ sheets: 1, cols: 10, rows: 10, count: 100 }));
+    }
+    return binRes(Buffer.from([1]));
+  };
+  const idx = await fetchSpriteIndex({
+    input: 'https://www.bilibili.com/video/BV1ris26hEa2?p=2',
+    fetchImpl,
+  });
+  assert.equal(idx.parts.length, 1);
+  assert.equal(idx.parts[0].part.page, 2);
+  assert.equal(idx.requested, 2);
+  assert.match(seen[0], /cid=22/);
 });
 
 // ---------------------------------------------------------------- 采样间隔
@@ -238,6 +274,40 @@ test('fetchSpriteIndex：第二次才成功（接口间歇性空数组）也要�
   const idx = await fetchSpriteIndex({ input: 'BV1ris26hEa2', fetchImpl });
   assert.equal(shots, 2);
   assert.equal(idx.parts[0].index.length, 185);
+});
+
+test('video_index.execute：没传 page/allParts 时保留链接里的 ?p=（不能退回第 1 集）', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes('/pagelist')) {
+      return jsonRes({ code: 0, data: [
+        { cid: 11, page: 1, part: '第一集', duration: 600 },
+        { cid: 22, page: 2, part: '第二集', duration: 300 },
+      ] });
+    }
+    if (u.includes('/videoshot')) return jsonRes(shot({ sheets: 1, cols: 10, rows: 10, count: 100 }));
+    if (u.includes('bimp.hdslb.com')) return binRes(Buffer.from([1]));
+    throw new Error(`unexpected ${u}`);
+  };
+  const ctx = {
+    get(name) {
+      return name === 'attachments'
+        ? { async saveImage(item) { return { id: item.name, name: item.name }; } }
+        : null;
+    },
+  };
+  try {
+    const out = await execIndex(ctx, { input: 'https://www.bilibili.com/video/BV1ris26hEa2?p=2' });
+    assert.match(out.text, /第 2 集/);
+    assert.ok(calls.some((u) => u.includes('/videoshot') && u.includes('cid=22')));
+    assert.ok(!calls.some((u) => u.includes('/videoshot') && u.includes('cid=11')));
+    assert.equal(out.images.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('fetchSpriteIndex：页数越界要说清"有几集、合法范围是什么"', async () => {

@@ -177,31 +177,70 @@ export async function ensureAsr({
 
   log(`starting local ASR: ${Array.isArray(life.start) ? life.start.join(' ') : life.start}`);
   let child;
-  if (Array.isArray(life.start)) {
-    // 直接起 exe：windowsHide 才会真的不建控制台窗口，也不受批处理编码影响
-    // **不要 detached**：Windows 上 `detached: true` 会创建新的控制台窗口，
-    // 即使同时给了 windowsHide —— 实际表现就是"每拉起一次 ASR 就弹一个黑框挡住画面"。
-    // 不 detached 时子进程挂在 DSH 进程下，同样能跨工具调用存活（服务本来就是长期进程），
-    // 停止仍走 /shutdown 或 taskkill /T。
-    child = spawnImpl(life.start[0], life.start.slice(1), {
-      detached: false, stdio: 'ignore', windowsHide: true, env,
-    });
-  } else {
-    const isBatch = /\.(cmd|bat)$/i.test(life.start);
-    child = process.platform === 'win32' && isBatch
-      ? spawnImpl(SHELL_EXE, ['/c', 'start', '', '/b', life.start], {
+  try {
+    if (Array.isArray(life.start)) {
+      // 直接起 exe：windowsHide 才会真的不建控制台窗口，也不受批处理编码影响
+      // **不要 detached**：Windows 上 `detached: true` 会创建新的控制台窗口，
+      // 即使同时给了 windowsHide —— 实际表现就是"每拉起一次 ASR 就弹一个黑框挡住画面"。
+      // 不 detached 时子进程挂在 DSH 进程下，同样能跨工具调用存活（服务本来就是长期进程），
+      // 停止仍走 /shutdown 或 taskkill /T。
+      child = spawnImpl(life.start[0], life.start.slice(1), {
         detached: false, stdio: 'ignore', windowsHide: true, env,
-      })
-      : spawnImpl(life.start, [], {
-        shell: true, detached: false, stdio: 'ignore', windowsHide: true, env,
       });
+    } else {
+      const isBatch = /\.(cmd|bat)$/i.test(life.start);
+      child = process.platform === 'win32' && isBatch
+        ? spawnImpl(SHELL_EXE, ['/c', 'start', '', '/b', life.start], {
+          detached: false, stdio: 'ignore', windowsHide: true, env,
+        })
+        : spawnImpl(life.start, [], {
+          shell: true, detached: false, stdio: 'ignore', windowsHide: true, env,
+        });
+    }
+  } catch (err) {
+    // 参数本身非法（例如空数组 / 空命令）时 spawn 会同步抛，同样不能让宿主崩。
+    const msg = String(err?.message ?? err);
+    log(`failed to start local ASR: ${msg}`);
+    return { owned: false, started: false, reason: `spawn failed: ${msg}` };
   }
+  // spawn 失败（exe 不存在 / 没权限）不会同步抛，而是在子进程对象上异步发 'error'；
+  // 没有监听器时 Node 会把它升级成未捕获异常，直接打崩宿主进程（而且轮询还会白等整个 waitMs）。
+  let spawnError = null;
+  let wake = null;
+  child.on?.('error', (err) => {
+    spawnError = err;
+    wake?.();
+    wake = null;
+  });
   child.unref?.();
   ownedChild = child;
 
+  const waitTick = (ms) => new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (wake === finish) wake = null;
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    wake = finish;
+  });
+  const failed = () => {
+    if (!spawnError) return null;
+    if (ownedChild === child) ownedChild = null;
+    log(`failed to start local ASR: ${spawnError.message}`);
+    return { owned: false, started: false, reason: `spawn failed: ${spawnError.message}` };
+  };
+
   const deadline = Date.now() + life.waitMs;
   while (Date.now() < deadline) {
-    await sleep(1000);
+    const early = failed();
+    if (early) return early;
+    await waitTick(Math.min(1000, Math.max(1, deadline - Date.now())));
+    const err = failed();
+    if (err) return err;
     if (await probeEndpoint(baseUrl, { fetchImpl, healthPath: life.healthPath })) {
       log('local ASR is ready');
       keepAlive();
@@ -211,6 +250,8 @@ export async function ensureAsr({
       return { owned: true, started: true, pid: real ?? child.pid };
     }
   }
+  const last = failed();
+  if (last) return last;
   return { owned: true, started: true, pid: child.pid, timedOut: true };
 }
 

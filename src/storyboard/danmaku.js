@@ -304,8 +304,9 @@ async function getText(fetchImpl, url) {
  * 站上总数从 `x/web-interface/view` 的 `stat.danmaku` 拿 —— 多一个很便宜的请求，
  * 换"这次是不是抽样"这个必须说清楚的判断。
  */
-export async function fetchDanmaku({ input, page = 1, fetchImpl = globalThis.fetch }) {
+export async function fetchDanmaku({ input, page = null, fetchImpl = globalThis.fetch }) {
   const { bvid, page: pageFromUrl } = parseBvid(input, 'video_danmaku');
+  // page 没显式给时用链接里的 ?p=；默认 1 会把 URL 的分 P 覆盖掉
   const want = Number(page) || pageFromUrl || 1;
 
   const list = await getJson(fetchImpl, `${API}/x/player/pagelist?bvid=${bvid}`);

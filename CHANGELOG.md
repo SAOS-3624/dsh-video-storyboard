@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.2] - 2026-12-29
+
+### Fixed — 代码审计修复（ASR 生命周期 / 缓存键 / 非零窗口闪光 / B 站分 P / HttpOnly Cookie）
+
+- **ASR 子进程 spawn 失败会打崩宿主**：`asr-lifecycle.js` 监听子进程 `error` 事件并让同步/异步启动失败都提前返回 `spawn failed`；此前 `exe` 不存在/无权限时是未捕获事件，而且轮询还会白等整个 `waitMs`（现在用可唤醒的 `waitTick`）。`spawnImpl` 同步抛错也接住。
+- **切点缓存漏 `scanMode`**：`cache.js` 缓存键加入 `scanMode`（abs / mc），切换打分口径不再命中旧切点缓存；旧缓存条目因此一次性失效并重扫（行为正确，无需升 `CACHE_VERSION`）。
+- **非零窗口闪光标签整体错位**：`flashEvidence` / `tagCuts` 新增 `start`（窗口起点），`cuts.js` 与 `pipeline.js` 把 `winStart` 透传进去；切点是绝对时间、`prints/means` 是窗口内帧号，以前从非 0 秒窗口看片时 `flash` 标签全按第 0 秒对齐。
+- **B 站链接 `?p=` 被默认值覆盖**：`video_index` / `video_danmaku` 的 `page` 默认从 1 改为 `null`，只有显式传参才覆盖链接里的分 P；`parseBvid` 改为手工解析 query（不依赖 `new URL`），无协议链接与 `#` 锚点也能取到 `p`。
+- **浏览器导出的 `#HttpOnly_` Cookie 被当注释**：`subtitles.js` 的 `checkBiliLogin` 先剥掉 `#HttpOnly_` 前缀再判断 `#`，B 站 HttpOnly 的 `SESSDATA` 不再被跳过、不会误报 `no-sessdata`。
+- 补对应回归测试：`asr-lifecycle`、`cache`、`flash`、`subtitle-failure`、`video-danmaku`、`video-index`。
+
+全量 824 项：814 pass / 0 fail / 10 skip。
+
 ## [0.10.1] - 2026-12-29
 
 ### Fixed — Antigravity 清单 `plugin.json` 的版本号跟上（CI 修绿）

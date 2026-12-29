@@ -54,10 +54,11 @@ export function parseBvid(raw, toolName = 'video_index') {
   }
   let page = null;
   if (fromUrl) {
-    try {
-      const p = new URL(text).searchParams.get('p');
-      if (p && /^\d+$/.test(p)) page = Number(p);
-    } catch { /* 解析不了就当没带 p */ }
+    // 不依赖 new URL：`bilibili.com/video/BV…?p=3` 这种不带协议的写法也要能取到 p
+    const q = text.indexOf('?');
+    const query = q === -1 ? '' : text.slice(q + 1).split('#')[0];
+    const p = new URLSearchParams(query).get('p');
+    if (p && /^\d+$/.test(p)) page = Number(p);
   }
   return { bvid, page };
 }
@@ -260,8 +261,9 @@ async function fetchPart({ bvid, part, maxGapSec = 10, fetchImpl, log = () => {}
  * @param {number} [o.maxGapSec]
  * @param {typeof fetch} [o.fetchImpl]
  */
-export async function fetchSpriteIndex({ input, page = 1, maxGapSec = 10, fetchImpl = globalThis.fetch, log = () => {} }) {
+export async function fetchSpriteIndex({ input, page = null, maxGapSec = 10, fetchImpl = globalThis.fetch, log = () => {} }) {
   const { bvid, page: pageFromUrl } = parseBvid(input);
+  // page 没显式给（null/undefined）时才用链接里的 ?p=；默认值不能写 1，否则会把 ?p= 覆盖成第 1 集
   const want = page === 'all' ? 'all' : (Number(page) || pageFromUrl || 1);
 
   const list = await getJson(fetchImpl, `${API}/x/player/pagelist?bvid=${bvid}`);

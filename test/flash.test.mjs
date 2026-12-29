@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { flashEvidence, tagCuts, NV_MAX, PULSE_MIN, CORR_MIN } from '../src/storyboard/flash.js';
+import { resolveCuts } from '../src/storyboard/cuts.js';
 import { FP_W, FP_H } from '../src/storyboard/scan.js';
 
 const N = FP_W * FP_H;
@@ -96,6 +97,27 @@ test('tagCuts: 没有逐帧数据时安全退化成 null 标签', () => {
 
 test('flashEvidence: 没有任何帧数据时返回 null，不抛异常', () => {
   assert.equal(flashEvidence({ prints: [], means: [], t: 0, fps: 25 }), null);
+});
+
+test('flash: 带窗口起点 start 时按窗口内帧号对齐（非 0 窗口不会整段错位）', () => {
+  const start = 120;
+  const { prints, means } = build({ flashAt: 20, flashLen: 3, cutAt: 30 });
+  const ev = flashEvidence({ prints, means, t: start + 20 / 25, fps: 25, start });
+  assert.equal(ev?.isFlash, true, '绝对时间减去 start 后才落到第 20 帧的闪白');
+  const tagged = tagCuts(
+    [{ t: start + 20 / 25 }, { t: start + 30 / 25 }],
+    { prints, means, fps: 25, start },
+  );
+  assert.equal(tagged[0].type, 'flash');
+  assert.notEqual(tagged[1].type, 'flash');
+
+  // 切点链路（cuts.js）也必须把 winStart 透传给 tagCuts，否则非 0 窗口全错位
+  const resolved = resolveCuts({
+    scan: { cuts: [{ t: start + 20 / 25 }] },
+    fps: 25, winStart: start, winDur: 10,
+    prints, means, refineBursts: false,
+  });
+  assert.equal(resolved.cuts[0].type, 'flash');
 });
 
 test('flash: 闪烁紧邻真剪辑时，两刀各自拿到对的标签', () => {

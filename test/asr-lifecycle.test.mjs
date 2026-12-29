@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 
 import { __resetLifecycle, ensureAsr, isOwned, keepAlive, lifecycleConfig, portOf, probeEndpoint, scheduleStop, stopViaHttp } from '../src/storyboard/asr-lifecycle.js';
 import { serviceRoot } from '../src/storyboard/asr.js';
@@ -159,4 +160,42 @@ test('lifecycleConfig: start 直接写成 .py 时自动补解释器（否则 spa
   assert.equal(c.start[1], 'D:/asr-local/server-sherpa.py');
   // 非 .py 保持原样
   assert.equal(lifecycleConfig({ manage: { start: 'x.cmd' } }).start, 'x.cmd');
+});
+
+test('ensureAsr: 子进程异步发 error → 立刻失败返回（不崩、不空等整个 waitMs）', async () => {
+  __resetLifecycle();
+  const child = new EventEmitter();
+  child.pid = 1234;
+  child.unref = () => {};
+  let fetchCalls = 0;
+  const t0 = Date.now();
+  const r = await ensureAsr({
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
+    config: { manage: { start: ['C:/no/such/asr.exe'], waitMs: 5000 } },
+    fetchImpl: async () => { fetchCalls += 1; throw new Error('down'); },
+    spawnImpl: () => {
+      process.nextTick(() => child.emit('error', new Error('spawn C:/no/such/asr.exe ENOENT')));
+      return child;
+    },
+  });
+  assert.equal(r.owned, false);
+  assert.equal(r.started, false);
+  assert.match(r.reason, /spawn failed: .*ENOENT/);
+  assert.ok(Date.now() - t0 < 1500, '不该白等整个 waitMs');
+  assert.equal(isOwned(), false, '启动失败的子进程不该被记成我们拥有');
+  assert.equal(fetchCalls, 2, '探测失败后不该继续轮询');
+});
+
+test('ensureAsr: spawn 同步抛（例如空数组配置）→ 返回失败原因，不把异常抛给宿主', async () => {
+  __resetLifecycle();
+  const r = await ensureAsr({
+    baseUrl: 'http://127.0.0.1:8000/v1/audio/transcriptions',
+    config: { manage: { start: [], waitMs: 5000 } },
+    fetchImpl: async () => { throw new Error('down'); },
+    spawnImpl: () => { throw new TypeError('The "file" argument must be of type string'); },
+  });
+  assert.equal(r.owned, false);
+  assert.equal(r.started, false);
+  assert.match(r.reason, /spawn failed: .*file/);
+  assert.equal(isOwned(), false);
 });

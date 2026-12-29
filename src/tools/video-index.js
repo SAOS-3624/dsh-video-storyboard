@@ -16,8 +16,8 @@ export async function execute(ctx, args) {
   const log = (m) => { try { ctx?.logger?.info?.(`[video_index] ${m}`); } catch { /* ignore */ } };
   const idx = await fetchSpriteIndex({
     input: args.input,
-    // `allParts` 与 `page` 两种说法：前者优先（显式"全要"比默认值更强）
-    page: args.allParts ? 'all' : (args.page ?? 1),
+    // `allParts` 与 `page` 两种说法：前者优先；都没传时保留 null，让链接里的 ?p= 生效
+    page: args.allParts ? 'all' : (args.page ?? null),
     maxGapSec: args.maxGapSec ?? 10,
     log,
   });

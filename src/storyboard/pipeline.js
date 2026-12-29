@@ -455,7 +455,7 @@ async function renderStoryboard(opts, run) {
     input, start: winStart, end: winStart + winDur, threshold, minGap: capGap,
     // **门槛必须进键**：它直接决定 cuts。漏了就会出现"改了参数却拿到上一次结果的缓存" ——
     // minGap 踩过一模一样的坑（见 cacheKey 的注释）。
-    cutFloor,
+    cutFloor, scanMode,
   }) : null;
   let scanMeans = null;
   let scanPrints = null;
@@ -659,6 +659,7 @@ async function renderStoryboard(opts, run) {
             next = tagCuts(next, {
               prints: scanPrints, means: scanMeans, fps: info.fps,
               scores: scan.stats?.map((s) => s.score),
+              start: winStart,
             });
           }
           trace.push(`scene:liquid:${cuts.length}->${next.length}`);
