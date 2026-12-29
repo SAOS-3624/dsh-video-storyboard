@@ -159,9 +159,20 @@ function withTimeout(promise, ms, label) {
 
 // ------------------------------------------------------------------ 会话图片省略
 
-/** 出厂：涨到 300 张就动手，一次省到只剩 100 张（≈2.2 万 token）。 */
-const IMAGE_TRIGGER_DEFAULT = 300;
-const IMAGE_KEEP_DEFAULT = 100;
+/**
+ * 出厂保留策略（#114，对齐 DSH 0.4 的图片预算：pi-ai 50 张 / 20 MiB、DeepSeek 20 MiB inline）：
+ *   - 涨到 **20 张** 或 **16 MiB** 就动手；
+ *   - 一次省到只留最近 **8 张** 且不超过 **8 MiB**；
+ *   - 用户自己贴的截图不算、也不动（见 `src/storyboard/offload.js`）。
+ *
+ * 旧默认 300 张 / 100 张远高于宿主单次请求的 50 张 / 20 MiB：连续看完几段视频再转纯文本，
+ * 后续每次请求都要反复压缩、上传同一批历史分镜（issue #114 实测 38 张 ≈ 18 MiB）。
+ */
+const IMAGE_TRIGGER_DEFAULT = 20;
+const IMAGE_KEEP_DEFAULT = 8;
+const IMAGE_TRIGGER_MB_DEFAULT = 16;
+const IMAGE_KEEP_MB_DEFAULT = 8;
+const MB = 1024 * 1024;
 
 /**
  * 会话里的图会跟着每一轮请求走，宿主不回收、删会话也不会连带删图。
@@ -195,16 +206,20 @@ function wireImageOffload(ctx, disposers) {
 
   const readLimits = () => {
     const cfg = readVideoFile();
-    const trigger = Number(cfg?.imageTrigger);
-    const keep = Number(cfg?.imageKeep);
+    const num = (v, fallback) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
+    };
     return {
-      trigger: Number.isFinite(trigger) && trigger >= 0 ? Math.floor(trigger) : IMAGE_TRIGGER_DEFAULT,
-      keep: Number.isFinite(keep) && keep >= 0 ? Math.floor(keep) : IMAGE_KEEP_DEFAULT,
+      trigger: Math.floor(num(cfg?.imageTrigger, IMAGE_TRIGGER_DEFAULT)),
+      keep: Math.floor(num(cfg?.imageKeep, IMAGE_KEEP_DEFAULT)),
+      triggerBytes: Math.floor(num(cfg?.imageTriggerMB, IMAGE_TRIGGER_MB_DEFAULT) * MB),
+      keepBytes: Math.floor(num(cfg?.imageKeepMB, IMAGE_KEEP_MB_DEFAULT) * MB),
     };
   };
 
   /** @returns {Promise<{ok:boolean, reason?:string, plan?:object}>} */
-  async function runOffload({ trigger, keep }) {
+  async function runOffload({ trigger, keep, triggerBytes, keepBytes }) {
     const sc = serviceOf(ctx, 'sessionController');
     if (!sc?.resolveAgent) return { ok: false, reason: 'no-session-controller' };
     if (!lastSessionId) return { ok: false, reason: 'no-session' };
@@ -222,9 +237,9 @@ function wireImageOffload(ctx, disposers) {
     const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : null;
     if (!Array.isArray(events)) return { ok: false, reason: 'no-events' };
 
-    if (trigger === 0) return { ok: true, plan: null, disabled: true };
-    // 涨到触发线才动手，一次省到只剩 keep 张（否则每出一张图就改历史，缓存每轮全废）
-    const { triggered, plan } = planOffloadWithTrigger(events, { trigger, keep });
+    if (!trigger && !triggerBytes) return { ok: true, plan: null, disabled: true };
+    // 涨到触发线（张数或字节）才动手，一次省到只留 keep 张 / keepBytes 字节
+    const { triggered, plan } = planOffloadWithTrigger(events, { trigger, keep, triggerBytes, keepBytes });
     if (!triggered || plan.offloading === 0) return { ok: true, plan, belowTrigger: true };
 
     const r = await applyOffload(session, plan.targets, serviceOf(ctx, 'sessions'));
@@ -235,7 +250,7 @@ function wireImageOffload(ctx, disposers) {
   let lastCheck = 0;
   setDeliveryHook(() => {
     const limits = readLimits();
-    if (!limits.trigger) return;
+    if (!limits.trigger && !limits.triggerBytes) return;
     const now = Date.now();
     if (now - lastCheck < 30_000) return;
     lastCheck = now;

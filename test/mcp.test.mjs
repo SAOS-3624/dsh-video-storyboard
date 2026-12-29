@@ -3,7 +3,7 @@
  *
  * 不依赖 ffmpeg、不联网、不引入外部包，验证：
  *  1. JSON-RPC 2.0 握手、心跳、通知静默、错误码；
- *  2. `tools/list` 暴露全部 8 个 `video_*` 工具且 schema 合法；
+ *  2. `tools/list` 暴露全部 9 个 `video_*` 工具且 schema 合法；
  *  3. `tools/call` 文本返回、图片附件转 MCP image block、异常转 isError；
  *  4. `serveStdio` 分块流与真实子进程 `bin/mcp-server.mjs` 冒烟；
  *  5. Antigravity 插件文件（`plugin.json` / `mcp_config.json` / `SKILL.md`）一致性。
@@ -29,6 +29,7 @@ const EXPECTED_TOOLS = [
   'video_subtitles',
   'video_index',
   'video_danmaku',
+  'video_unload',
   'video_help',
 ];
 
@@ -58,7 +59,7 @@ test('MCP: initialize / notifications / ping / 未知方法', async () => {
   assert.equal(unknown.error.code, -32601);
 });
 
-test('MCP: tools/list 暴露全部 8 个工具且 inputSchema 合法', async () => {
+test('MCP: tools/list 暴露全部 9 个工具且 inputSchema 合法', async () => {
   const server = createMcpServer();
   const res = await server.handleMessage({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
   const names = res.result.tools.map((t) => t.name);

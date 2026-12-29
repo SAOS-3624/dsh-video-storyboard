@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { resolveInput } from '../storyboard/fetch.js';
 import { buildSubtitleStrip, DEFAULT_BAND } from '../storyboard/subtitle-strip.js';
 import { validateToolArgs } from '../storyboard/tool-spec.js';
+import { notifyDelivery } from '../storyboard/offload.js';
 import { serviceOf } from './shared.js';
 
 const tc = (s) => {
@@ -56,6 +57,8 @@ export async function execute(ctx, args) {
     const image = await saveImage.call(attachments, {
       data: jpg, mediaType: 'image/jpeg', name: 'subtitle-strip.jpg',
     });
+    // 字幕长图同样会留在会话历史里：记成「本插件出的图」并按同一套阈值自动省略
+    notifyDelivery([image]);
 
     // 时间码必须交出去：没有它，模型只能按"第几条"数，数错一个就全歪。
     const bandText = r.bandSource === 'explicit'

@@ -13,8 +13,8 @@
 
 export {
   DANMAKU_TOOL_NAME, HELP_TOOL_NAME, INDEX_TOOL_NAME, LOCATE_TOOL_NAME, PROBE_TOOL_NAME, TOOL_NAME,
-  ZOOM_TOOL_NAME,
+  UNLOAD_TOOL_NAME, ZOOM_TOOL_NAME,
   danmakuToolSpec, helpToolSpec, indexToolSpec, locateToolSpec, probeToolSpec, storyboardToolSpec,
-  subtitlesToolSpec,
+  subtitlesToolSpec, unloadToolSpec,
   validateDanmakuArgs, validateIndexArgs, validateToolArgs, validateZoomArgs, zoomToolSpec,
 } from './storyboard/tool-spec.js';

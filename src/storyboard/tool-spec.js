@@ -35,6 +35,7 @@ export const LOCATE_TOOL_NAME = 'video_locate';
 export const HELP_TOOL_NAME = 'video_help';
 export const INDEX_TOOL_NAME = 'video_index';
 export const DANMAKU_TOOL_NAME = 'video_danmaku';
+export const UNLOAD_TOOL_NAME = 'video_unload';
 
 /**
  * `video_help` —— 手册按需取（正文在 `./help.js`）。
@@ -71,6 +72,45 @@ export function helpToolSpec() {
     timeoutMs: 5_000,
     isConcurrencySafe() {
       return true;
+    },
+  };
+}
+
+/**
+ * `video_unload` —— 手动一次性卸载历史里本插件出的旧图（#114）。
+ *
+ * 自动省略要攒到触发线才动（默认 20 张 / 16 MiB），而且节流 30 秒；看完几段视频、
+ * 准备转去纯文本任务时，用户/模型可以主动叫它一次把旧分镜全部换成占位文本，
+ * 文字、时间点和清单都在，需要时还能按占位文本里的路径回看。
+ * 只动本插件出的图（storyboard/zoom/subtitles/index）；用户自己贴的截图永不碰。
+ */
+export function unloadToolSpec() {
+  return {
+    name: UNLOAD_TOOL_NAME,
+    description: 'Unload older images this plugin put in this session history: they become short placeholder '
+      + 'text, so later text-only requests stop resending them. Text, timestamps and manifests stay; '
+      + 'user-uploaded screenshots are never touched. Free — no image tokens, no video needed.',
+    parameters: {
+      keep: {
+        type: 'integer',
+        description: 'How many of the newest plugin images to keep, 0-100 (default 0 = unload all).',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string', required: true, description: 'What was unloaded and what stayed.' },
+        },
+      },
+      render(args, value) {
+        return [{ type: 'text', text: value.text }];
+      },
+    },
+    timeoutMs: 10_000,
+    isConcurrencySafe() {
+      return false;
     },
   };
 }

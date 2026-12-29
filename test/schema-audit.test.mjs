@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   danmakuToolSpec, helpToolSpec, indexToolSpec, locateToolSpec, probeToolSpec,
-  storyboardToolSpec, subtitlesToolSpec, zoomToolSpec,
+  storyboardToolSpec, subtitlesToolSpec, unloadToolSpec, zoomToolSpec,
 } from '../src/tool-spec.js';
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -49,6 +49,7 @@ const HANDLER_MODULES = {
   video_subtitles: ['tools/subtitles.js'],
   video_index: ['tools/video-index.js'],
   video_danmaku: ['tools/video-danmaku.js'],
+  video_unload: ['tools/unload.js'],
 };
 
 /**
@@ -86,6 +87,7 @@ const SPECS = {
   video_subtitles: subtitlesToolSpec,
   video_index: indexToolSpec,
   video_danmaku: danmakuToolSpec,
+  video_unload: unloadToolSpec,
 };
 
 test('schema 审计：每个工具 handler 读的 args 都在它的 schema 里', () => {

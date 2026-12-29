@@ -70,8 +70,9 @@ export async function attachPngImages(ctx, items) {
       name: item.name,
     }));
   }
-  // 图已经进历史了，看一眼要不要把更早的省略掉（**绝不能影响这一轮的交付**）
-  notifyDelivery();
+  // 图已经进历史了：先记下这几张是本插件出的，再看一眼要不要把更早的省略掉
+  // （**绝不能影响这一轮的交付**）。记住的 id 也供重启后/改名字时识别「自己的图」。
+  notifyDelivery(images);
   return images;
 }
 

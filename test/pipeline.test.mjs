@@ -207,7 +207,8 @@ test('e2e: 非法 pick 立刻抛错（不跑 ffmpeg）', async () => {
 });
 
 test('插件接线: apply() 注册一个叫 video_storyboard 的工具', async (t) => {
-  const host = join(homedir(), '.dsh/profiles/node_modules/@deepseek-ai/dsh-tools/lib/index.js');
+  const host = process.env.DSH_TOOLS_PATH
+    ?? join(homedir(), '.dsh/profiles/node_modules/@deepseek-ai/dsh-tools/lib/index.js');
   // CI 上没有 DSH 宿主包，apply() 会抛 "cannot resolve" —— 那是有意为之，跳过即可
   if (!existsSync(host)) return t.skip('no local DSH install (@deepseek-ai/dsh-tools)');
   if (!process.env.DSH_TOOLS_PATH) process.env.DSH_TOOLS_PATH = host;
@@ -232,10 +233,11 @@ test('插件接线: apply() 注册一个叫 video_storyboard 的工具', async (
   try {
     const disposer = await apply(ctx);
     assert.deepEqual(registered.map((t) => t.name).sort(),
-      ['video_help', 'video_locate', 'video_probe', 'video_storyboard', 'video_subtitles', 'video_zoom']);
+      ['video_danmaku', 'video_help', 'video_index', 'video_locate', 'video_probe', 'video_storyboard',
+        'video_subtitles', 'video_unload', 'video_zoom']);
     assert.equal(typeof disposer, 'function', 'apply 必须返回 disposer');
     disposer();
-    assert.equal(disposed, 6, '六个工具都应被释放');
+    assert.equal(disposed, 9, '九个工具都应被释放');
     // help 不碰视频也不出图：它是"常驻文案瘦身"的那一半，一调必须立刻有字
     const help = registered.find((t) => t.name === 'video_help');
     const h1 = await help.execute({});
@@ -667,7 +669,8 @@ test('refineCutsByWindow: 逐帧动画（一拍二）的周期性帧差不算剪
 });
 
 test('插件接线: 宿主没有 attachments 服务时，apply 仍然成功、工具照样注册', async (t) => {
-  const host = join(homedir(), '.dsh/profiles/node_modules/@deepseek-ai/dsh-tools/lib/index.js');
+  const host = process.env.DSH_TOOLS_PATH
+    ?? join(homedir(), '.dsh/profiles/node_modules/@deepseek-ai/dsh-tools/lib/index.js');
   if (!existsSync(host)) return t.skip('no local DSH install (@deepseek-ai/dsh-tools)');
   if (!process.env.DSH_TOOLS_PATH) process.env.DSH_TOOLS_PATH = host;
   const { apply } = await import('../src/index.js');

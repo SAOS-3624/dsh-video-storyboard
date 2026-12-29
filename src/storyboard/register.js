@@ -1,8 +1,8 @@
 /**
- * storyboard/register.js — 视频识别那七个工具的注册入口
- * （storyboard / zoom / probe / locate / subtitles / index / danmaku / help）。
+ * storyboard/register.js — 视频识别那九个工具的注册入口
+ * （storyboard / zoom / probe / locate / subtitles / index / danmaku / unload / help）。
  *
- * 七个工具都在这一个目录里：schema 在 `./tool-spec.js`，handler 在 `../tools/`，注册在这里。
+ * 九个工具都在这一个目录里：schema 在 `./tool-spec.js`，handler 在 `../tools/`，注册在这里。
  * `video_help` 是唯一不出图的：它只印 `./help.js` 那份手册，替 schema 里那些"一辈子问不到
  * 两次"的调优说明省常驻 token。
  * `video_index` / `video_danmaku` 是唯一**不解码**的：都走 B 站公开接口
@@ -17,7 +17,7 @@
 
 import {
   danmakuToolSpec, helpToolSpec, indexToolSpec, locateToolSpec, probeToolSpec, storyboardToolSpec,
-  subtitlesToolSpec, zoomToolSpec,
+  subtitlesToolSpec, unloadToolSpec, zoomToolSpec,
 } from './tool-spec.js';
 import * as danmaku from '../tools/video-danmaku.js';
 import * as help from '../tools/help.js';
@@ -25,6 +25,7 @@ import * as locate from '../tools/locate.js';
 import * as probe from '../tools/probe.js';
 import * as storyboard from '../tools/storyboard.js';
 import * as subtitles from '../tools/subtitles.js';
+import * as unload from '../tools/unload.js';
 import * as videoIndex from '../tools/video-index.js';
 import * as zoom from '../tools/zoom.js';
 
@@ -44,7 +45,9 @@ export function storyboardTools(defineTool, ctx) {
     defineTool({ ...indexToolSpec(), execute: (args) => videoIndex.execute(ctx, args) }),
     // 弹幕是纯文本旁路数据，和索引同一条路（pagelist → 公开接口），也不解码
     defineTool({ ...danmakuToolSpec(), execute: (args) => danmaku.execute(ctx, args) }),
-    // 手册放在最后：它不该排在四个能干活的工具前面抢注意力。
+    // 卸载旧图：不出图、不解码；只写宿主的 image/offload 事件（手动收尾入口）
+    defineTool({ ...unloadToolSpec(), execute: (args, exec) => unload.execute(ctx, args, exec) }),
+    // 手册放在最后：它不该排在能干活的工具前面抢注意力。
     defineTool({ ...helpToolSpec(), execute: (args) => help.execute(ctx, args) }),
   ];
 }

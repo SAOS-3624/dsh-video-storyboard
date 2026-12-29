@@ -1,6 +1,33 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.0] - 2026-12-29
+
+### Changed — 适配 DSH 0.4.0-rc.1，历史图片保留默认对齐 0.4 的图片预算（#114）
+
+- 核对 0.4.0-rc.1 契约：`dsh-tools` 的 `defineTool` / `validateArgs` / schema 子集、
+  `attachments.saveImage()`、`session/event`、`webserver/index-inject`、`speechToText`、
+  `cordis` 监听器 `EventOptions` 与服务键名规则均无破坏性变化；真实 0.4 web profile
+  组合与启动加载通过（全部工具与设置页路由挂载）。
+- 默认保留量从 **300 张 / 100 张** 降为 **20 张 / 8 张**，并新增字节维 **16 MB 触发 / 8 MB 留底**
+  （`~/.dsh/video.json` 的 `imageTrigger` / `imageKeep` / `imageTriggerMB` / `imageKeepMB`，0 = 该维关闭）。
+  DSH 0.4 的 pi-ai 适配器单次请求默认只给 50 张 / 20 MiB，DeepSeek 默认 20 MiB inline；
+  旧默认下看完几段视频再转纯文本，后续每次请求都反复压缩、上传同一批历史分镜（#114 实测 38 张 ≈ 18 MiB）。
+- 只处理**本插件出的图**（`storyboard-*.png` / `subtitle-strip.jpg` / `index-*.jpg`，以及同进程
+  交付时记下的 `attachmentId`）；用户自己贴的截图不计数、也永远不会被省略，同条消息里的
+  `imageIndexes` 仍按宿主 depth-first 全量图片编号。
+- `video_subtitles` 出图后也接入交付钩子（记为本插件的图并按同一阈值触发自动省略）。
+- 设置页新增 `imageTriggerMB` / `imageKeepMB` 两项；既有字段与 0 语义不变。
+
+### Added — `video_unload`：手动一次性卸载旧分镜（#114）
+
+- 新工具 `video_unload({ keep?: 0-100 })`：从调用所在会话的日志里把旧的本插件图片一次性写成
+  宿主的 `image/offload` 事件（默认 `keep=0` 全卸）；文字、时间点、清单和占位文本里的只读路径
+  都保留，用户截图不动。用于看完视频转纯文本任务前收尾，不必等自动触发线/30 秒节流。
+- 不读视频、不出图、不花图片 token；`keep` 越界报 `invalid arguments`；无会话上下文/宿主无
+  `snapshotEvents` 时返回可读文字而不是抛错。
+- 新增 `test/unload.test.mjs`（9 项）；`test/offload.test.mjs` 补用户截图保留、索引编号、
+  `rememberOwnedImages`、字节触发/字节留底等用例。MCP `tools/list` 由 8 个工具变为 9 个。
+
 
 ### Fixed — 每条管线出口都按 `idleMs` 停本机 ASR（#109，合 PR #113）
 

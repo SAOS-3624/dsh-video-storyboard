@@ -227,9 +227,9 @@ export function readVideoSettings(env = process.env) {
       return out;
     })(),
     /**
-     * 会话里最多留多少张图 / 多少 MB（`image/offload` 的两个上限）。
-     * null = 没设，走插件默认（200 张 / 300 MB）；0 = 这一维不限。
-     * 这是**省完之后停在哪**，不是"一到就省"—— 实际会涨到 1.5 倍才动手（见 src/index.js）。
+     * 会话里插件自己的图保留多少（`image/offload` 的两维上限 + 两维触发线）。
+     * null = 没设，走插件默认：涨到 20 张 / 16 MB 动手，省完留 8 张 / 8 MB；0 = 这一维不限/不触发。
+     * 这是**省完之后停在哪**，不是"一到就省" —— 涨到触发线才动手（见 src/index.js）。
      */
     imageTrigger: (() => {
       const n = Number(raw.data.imageTrigger);
@@ -238,6 +238,14 @@ export function readVideoSettings(env = process.env) {
     imageKeep: (() => {
       const n = Number(raw.data.imageKeep);
       return Number.isInteger(n) && n >= 0 && n <= 2000 ? n : null;
+    })(),
+    imageTriggerMB: (() => {
+      const n = Number(raw.data.imageTriggerMB);
+      return Number.isInteger(n) && n >= 0 && n <= 1024 ? n : null;
+    })(),
+    imageKeepMB: (() => {
+      const n = Number(raw.data.imageKeepMB);
+      return Number.isInteger(n) && n >= 0 && n <= 1024 ? n : null;
     })(),
     envOverrides: ['DSH_VIDEO_COOKIES', 'DSH_STORYBOARD_AUTO']
       .filter((k) => env[k] !== undefined && env[k] !== ''),
@@ -317,17 +325,33 @@ export function writeVideoSettings(patch = {}, env = process.env) {
     if (!Number.isInteger(n) || n < 0 || n > 2000) throw new Error(`${key} 必须是 0-2000 的整数`);
     next[key] = n;
   }
+  for (const key of ['imageTriggerMB', 'imageKeepMB']) {
+    if (patch[key] === undefined) continue;
+    if (patch[key] === '' || patch[key] === null) {
+      delete next[key];
+      continue;
+    }
+    const n = Number(patch[key]);
+    if (!Number.isInteger(n) || n < 0 || n > 1024) throw new Error(`${key} 必须是 0-1024 的整数（MB）`);
+    next[key] = n;
+  }
 
   /**
    * 触发线必须大于留底 —— 否则一到线就想省，结果发现"本来就不该省"。
-   * 这里**直接拒绝**而不是自动夹住：设置页正在编辑，用户需要知道是哪两个数打架。
-   * （插件加载时的 tuning.js 那条路是"夹住 + warn"，因为那时用户不在场。）
+   * 张数维、字节维各自检查。这里**直接拒绝**而不是自动夹住：设置页正在编辑，
+   * 用户需要知道是哪两个数打架。
+   * （插件加载时的 readLimits 那条路是"按运行规则兜住"，因为那时用户不在场。）
    */
   {
-    const t = next.imageTrigger === undefined ? 300 : Number(next.imageTrigger);
-    const k = next.imageKeep === undefined ? 100 : Number(next.imageKeep);
+    const t = next.imageTrigger === undefined ? 20 : Number(next.imageTrigger);
+    const k = next.imageKeep === undefined ? 8 : Number(next.imageKeep);
     if (Number.isInteger(t) && Number.isInteger(k) && t > 0 && k >= t) {
       throw new Error(`保留张数（${k}）必须小于触发线（${t}）`);
+    }
+    const tmb = next.imageTriggerMB === undefined ? 16 : Number(next.imageTriggerMB);
+    const kmb = next.imageKeepMB === undefined ? 8 : Number(next.imageKeepMB);
+    if (Number.isInteger(tmb) && Number.isInteger(kmb) && tmb > 0 && kmb > 0 && kmb >= tmb) {
+      throw new Error(`保留体积（${kmb} MB）必须小于字节触发线（${tmb} MB）`);
     }
   }
   /**

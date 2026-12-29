@@ -1,9 +1,9 @@
 /**
- * offload.js — 把会话历史里较早的图"省略"掉，让它们不再被发出去。
+ * offload.js — 把会话历史里较早的**插件自己出的图**"省略"掉，让它们不再被发出去。
  *
  * **和 `dsh-see-now/src/offload.js` 是同一份逻辑**（2026-11-06 起两边都有这张图）。
  * 两个包独立发版、不能互相 import，所以只能各存一份；改这里时**记得同步另一边**，
- * 尤其是 surface 重放的规则和 `image/offload` 的校验口径。
+ * 尤其是 surface 重放的规则、`image/offload` 的校验口径、以及「只省自己的图」的判定。
  *
  * ## 为什么需要它
  *
@@ -26,6 +26,45 @@
  * 所以别频繁调；攒够一批再一次做完。
  */
 
+/** 能承载图片的 surface 事件类型（宿主 `image/offload` 校验就认这两种）。 */
+const IMAGE_CARRYING = new Set(['user/message', 'tool/result']);
+
+/**
+ * 本插件自己出的图的显示名。
+ *
+ * 会话历史里只能从 `attachment.name` / `attachmentId` 认出"是不是我们出的"——
+ * 宿主没有给附件留自定义元数据。所以所有出图入口的 `name` 都要落在这些形状里：
+ *   - `storyboard-<sheet>.png`（video_storyboard / video_zoom）
+ *   - `subtitle-strip.jpg`（video_subtitles）
+ *   - `index-<bvid>-p<page>-<n>.jpg`（video_index）
+ * 改命名规则时这里必须一起改；更稳的一层是同进程交付时记下的 `attachmentId`
+ * （`rememberOwnedImages`），重启后靠名字认。
+ */
+const OWN_IMAGE_NAME = /^(?:storyboard-\d+\.png|subtitle-strip\.jpg|index-[^/\\]+\.jpg)$/i;
+
+/** 同进程里由本插件提交过、确认属于本插件的附件 id（重启后靠名字兜底）。 */
+const ownedIds = new Set();
+
+/**
+ * 记住本插件刚提交的附件引用（`saveImage()` 返回的 `{attachmentId, name, ...}`）。
+ * 去重、忽略坏数据，永不做 IO。
+ */
+export function rememberOwnedImages(images) {
+  const list = Array.isArray(images) ? images : [images];
+  for (const ref of list) {
+    const id = ref?.attachmentId ?? ref?.attachment?.attachmentId;
+    if (typeof id === 'string' && id) ownedIds.add(id);
+  }
+}
+
+/** 一个图片块是不是本插件出的（供 `planOffload` 与单测用）。 */
+export function isOwnedImage(block) {
+  const attachment = block?.attachment;
+  if (!attachment || typeof attachment !== 'object') return false;
+  if (typeof attachment.attachmentId === 'string' && ownedIds.has(attachment.attachmentId)) return true;
+  return typeof attachment.name === 'string' && OWN_IMAGE_NAME.test(attachment.name);
+}
+
 /**
  * 「刚交出去图」的回调。`attachSheetImages` 是模块级函数，够不到插件作用域里的
  * 配置和会话 id，所以走这条钩子：`apply` 时挂上，交付后触发自动省略。
@@ -37,33 +76,43 @@ export function setDeliveryHook(fn) {
   afterDelivery = typeof fn === 'function' ? fn : null;
 }
 
-/** 交付完图之后调一下；**任何异常都不能影响这张图的交付**。 */
-export function notifyDelivery() {
-  try { afterDelivery?.(); } catch { /* 省略绝不能影响这一轮的结果 */ }
+/**
+ * 交付完图之后调一下：先记下这几张是本插件出的，再通知自动省略。
+ * **任何异常都不能影响这张图的交付**。
+ */
+export function notifyDelivery(images = null) {
+  try {
+    if (images) rememberOwnedImages(images);
+    afterDelivery?.(images);
+  } catch { /* 省略绝不能影响这一轮的结果 */ }
 }
-
-
-/** 能承载图片的 surface 事件类型（宿主 `image/offload` 校验就认这两种）。 */
-const IMAGE_CARRYING = new Set(['user/message', 'tool/result']);
 
 /**
  * 把一条消息里的图按 depth-first 顺序摊平（宿主就是这么编号的）。
  *
  * 顺带取 `bytes` —— 那是**附件原始字节**，和 `objects/<hash>` 里的文件大小逐字节一致
  * （2026-11-06 对 70 张图核过，70/70 相同）。所以体积门槛可以用它精确算。
+ *
+ * `onlyOwned` 时**仍按全部图片编号**，只是不是本插件出的块不返回 ——
+ * 宿主 `imageIndexes` 数的是消息里的所有图片（含用户手传的截图），跳着数会把索引全算错。
  * @param {unknown} content - 消息的 content 数组
+ * @param {boolean} onlyOwned - 是否只返回本插件的图
  * @returns {Array<{index:number, bytes:number}>}
  */
-function imagesIn(content) {
+function imagesIn(content, onlyOwned = true) {
   const out = [];
+  let seen = 0;
   if (!Array.isArray(content)) return out;
   const visit = (blocks) => {
     if (!Array.isArray(blocks)) return;
     for (const block of blocks) {
       if (!block || typeof block !== 'object') continue;
       if (block.type === 'image') {
+        const index = seen;
+        seen += 1;
+        if (onlyOwned && !isOwnedImage(block)) continue;
         const b = block?.attachment?.bytes;
-        out.push({ index: out.length, bytes: Number.isFinite(b) && b > 0 ? b : 0 });
+        out.push({ index, bytes: Number.isFinite(b) && b > 0 ? b : 0 });
       } else if (Array.isArray(block.content)) {
         visit(block.content);
       }
@@ -120,29 +169,42 @@ function alreadyOffloaded(events) {
 }
 
 /**
- * 算出该省略哪些图：**保留最新的 `keep` 张，更早的全部标记**。
+ * 算出该省略哪些图：只看**本插件出的图**（`onlyOwned`，默认 true），
+ * **保留最新的 `keep` 张且总字节不超过 `keepBytes`，更早的全部标记**。
+ *
+ * 用户自己贴的截图（附件名不在本插件命名空间里）**永远不动**：
+ * 它们是用户给这一轮的文字上下文，不能因为插件攒图就被换成占位文本。
  *
  * `keep` 是**省完之后停在哪**，不是"一到就省" —— 什么时候动手由
  * `planOffloadWithTrigger()` 决定（那边有独立的触发阈值）。
  *
+ * 字节和张数是"与"的关系：两个上限都要满足；按张数保留了 `keep` 张，如果它们的总字节
+ * 仍超过 `keepBytes`，就从最老的开始再砍，但**永远保留最新的 1 张**（刚交给模型看的那张
+ * 不能被自己浇掉）。`keep === 0` 表示全省（手动卸载时的"一张不留"）。
+ *
  * @param {Array} events - `session.snapshotEvents()` 的结果
- * @param {{keep?:number}} limits - 保留多少张（0 = 全不留）
+ * @param {{keep?:number, keepBytes?:number, onlyOwned?:boolean}} limits
+ *   - `keep`: 保留多少张（0 = 全不留）
+ *   - `keepBytes`: 保留部分的总字节上限（0 = 这一维不限）
+ *   - `onlyOwned`: 是否只看本插件出的图（默认 true；测试/特殊调用可传 false）
  * @returns {{targets: Array<{seq:number,imageIndexes:number[]}>, total:number, offloading:number,
  *            kept:number, keptBytes:number, offloadingBytes:number, totalBytes:number}}
  */
 export function planOffload(events, limits = {}) {
   const keep = Math.max(0, Math.floor(Number(limits?.keep) || 0));
+  const keepBytes = Math.max(0, Math.floor(Number(limits?.keepBytes) || 0));
+  const onlyOwned = limits?.onlyOwned !== false;
 
   const done = alreadyOffloaded(events);
   const nodes = replaySurface(events);
 
-  // 按模型可见顺序把 (seq, index, bytes) 拉平
+  // 按模型可见顺序把 (seq, index, bytes) 拉平（只包含自己出的图，除非 onlyOwned:false）
   const occurrences = [];
   let totalBytes = 0;
   for (const node of nodes) {
     if (!IMAGE_CARRYING.has(node.event?.type)) continue;
     const content = node.event?.data?.message?.content ?? node.event?.data?.content;
-    for (const img of imagesIn(content)) {
+    for (const img of imagesIn(content, onlyOwned)) {
       if (done.has(`${node.seq}:${img.index}`)) continue;
       occurrences.push({ seq: node.seq, index: img.index, bytes: img.bytes });
       totalBytes += img.bytes;
@@ -150,9 +212,27 @@ export function planOffload(events, limits = {}) {
   }
 
   const total = occurrences.length;
-  const cut = Math.max(0, total - keep);
-  const picked = occurrences.slice(0, cut);
-  const kept = occurrences.slice(cut);
+  // 先按张数定出保留段的起点
+  let keepStart = Math.max(0, total - keep);
+
+  // 再按字节收紧保留段：从最新的一张往回数，超过 keepBytes 就停；至少保留最新 1 张
+  if (keep > 0 && keepBytes > 0 && total > 0) {
+    let acc = 0;
+    let keptByBytes = 0;
+    for (let i = total - 1; i >= 0; i -= 1) {
+      const b = occurrences[i].bytes;
+      if (keptByBytes === 0 || acc + b <= keepBytes) {
+        acc += b;
+        keptByBytes += 1;
+      } else {
+        break;
+      }
+    }
+    keepStart = Math.max(keepStart, total - keptByBytes);
+  }
+
+  const picked = occurrences.slice(0, keepStart);
+  const kept = occurrences.slice(keepStart);
   const offloadingBytes = picked.reduce((a, o) => a + o.bytes, 0);
   const keptBytes = kept.reduce((a, o) => a + o.bytes, 0);
 
@@ -170,7 +250,8 @@ export function planOffload(events, limits = {}) {
 }
 
 /**
- * 带「触发阈值」的计划：**涨到 `trigger` 张才动手，一次省到只剩 `keep` 张**。
+ * 带「触发阈值」的计划：**涨到 `trigger` 张（或总字节到 `triggerBytes`）才动手，
+ * 一次省到只留 `keep` 张 / `keepBytes` 字节**。
  *
  * ## 为什么要分成两个数
  *
@@ -178,23 +259,34 @@ export function planOffload(events, limits = {}) {
  * **每出一张图就改一次历史，前缀缓存每轮全量失效**。省下的那点命中 token
  * 远不够付重算的钱，比不省还贵（2026-11-06 用户指出）。
  *
- * 所以拆成「触发线」和「留底」：涨到 300 才动，一次省到 100 —— 攒 200 张才重算一次。
- * 两个数都进设置，用户自己权衡「会话里最多容忍多少张」和「每次重算要省多少」。
+ * 所以拆成「触发线」和「留底」：涨到触发线才动，一次省到留底。
+ *
+ * ## 0 语义
+ *
+ * - `trigger = 0` 且 `triggerBytes = 0`：整个功能关掉。
+ * - 任一触发线为 0：这一维不触发（另一维照常）。
+ * - `keep = 0`：省完一张不留；`keepBytes = 0`：字节维不限（只按张数留底）。
  *
  * @param {Array} events - `session.snapshotEvents()` 的结果
- * @param {{trigger?:number, keep?:number}} limits
- *   - `trigger`: 涨到多少张才动手（**0 = 关闭**）；必须大于 `keep`
- *   - `keep`: 省完保留几张
- * @returns {{triggered:boolean, plan:object}}
+ * @param {{trigger?:number, keep?:number, triggerBytes?:number, keepBytes?:number, onlyOwned?:boolean}} limits
+ * @returns {{triggered:boolean, plan:object, byCount:boolean, byBytes:boolean}}
  */
 export function planOffloadWithTrigger(events, limits = {}) {
   const trigger = Math.max(0, Math.floor(Number(limits?.trigger) || 0));
   const keep = Math.max(0, Math.floor(Number(limits?.keep) || 0));
+  const triggerBytes = Math.max(0, Math.floor(Number(limits?.triggerBytes) || 0));
+  const keepBytes = Math.max(0, Math.floor(Number(limits?.keepBytes) || 0));
+  const onlyOwned = limits?.onlyOwned !== false;
 
-  const plan = planOffload(events, { keep });
-  // trigger=0 是"关掉"；keep >= trigger 的配置在写入时就被夹住了，这里再兜一次
-  const triggered = trigger > 0 && trigger > keep && plan.total >= trigger && plan.offloading > 0;
-  return { triggered, plan };
+  const plan = planOffload(events, { keep, keepBytes, onlyOwned });
+  // trigger=0 是这一维"关掉"；keep >= trigger 的配置在写入时就被夹住了，这里再兜一次。
+  // 字节维用 `keepBytes < triggerBytes`（keepBytes=0 表示字节维不限，算有效配置）。
+  const countArmed = trigger > 0 && trigger > keep;
+  const bytesArmed = triggerBytes > 0 && (keepBytes === 0 || keepBytes < triggerBytes);
+  const byCount = countArmed && plan.total >= trigger;
+  const byBytes = bytesArmed && plan.totalBytes >= triggerBytes;
+  const triggered = (byCount || byBytes) && plan.offloading > 0;
+  return { triggered, plan, byCount, byBytes };
 }
 
 /**
@@ -219,7 +311,7 @@ export async function applyOffload(session, targets, sessions = null) {
   try {
     if (sessions?.flush) await sessions.flush(session);
   } catch {
-    /* flush 失败不算失败：事件已经 append 进内存，下一次成功 flush 会带上 */
+    /* flush 失败不算失败：事件已经 append 进内存，下一次落盘会带上 */
   }
   return { ok: true };
 }
